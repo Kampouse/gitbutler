@@ -359,7 +359,7 @@ pub mod git_credentials {
                 false,
             )?;
             gix::config::credential_helpers(
-                url,
+                url.to_bstring().as_ref(),
                 &self.0,
                 true,
                 &mut gix::config::section::is_trusted,
