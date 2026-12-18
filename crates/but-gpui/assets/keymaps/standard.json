@@ -671,11 +671,15 @@
     }
   },
   {
-    "context": "Diff || FindBar",
+    "context": "((Diff && Conflicts) || (Diff && Conflicts && Picked)) && !TextInput",
     "bindings": {
-      "secondary-f": "find::FindInDiff",
-      "secondary-g": "find::FindNext",
-      "secondary-shift-g": "find::FindPrevious"
+      "n": "conflict::NextConflict",
+      "p": "conflict::PreviousConflict",
+      "1": "conflict::KeepNewBase",
+      "2": "conflict::KeepCommit",
+      "3": "conflict::KeepBoth",
+      "e": "conflict::EditConflict",
+      "a": "conflict::SuggestMerge"
     }
   }
 ]

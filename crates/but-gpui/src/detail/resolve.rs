@@ -7,8 +7,8 @@ use std::rc::Rc;
 
 use bstr::ByteSlice as _;
 use gpui::{
-    AnyElement, App, Context, Entity, Focusable, Subscription, Task, WeakEntity, Window, actions,
-    div, prelude::*,
+    AnyElement, App, Context, ElementId, Entity, Focusable, Subscription, Task, WeakEntity, Window,
+    actions, div, prelude::*,
 };
 
 use super::{Detail, DiffSource};
@@ -22,7 +22,9 @@ use crate::ui::Text;
 use crate::ui::conflict::{self, Actions, Kept, Name, Part, Pick};
 use crate::ui::diff::{DiffRow, Layout, OnToggle};
 use crate::ui::text_input::{InputEvent, TextInput};
-use crate::ui::{ButtonStyle, Icon, Tooltip, button, commit_title, dp, h_flex, icon_at, plural};
+use crate::ui::{
+    ButtonStyle, Icon, Tooltip, button, commit_title, dp, h_flex, icon_at, plural, v_flex,
+};
 
 actions!(
     conflict,
@@ -35,6 +37,10 @@ actions!(
         EditConflict,
         SuggestMerge,
         ApplyResolutions,
+        /// Go to the conflict after the one the keyboard acts on, wrapping around.
+        NextConflict,
+        /// Go to the conflict before the one the keyboard acts on, wrapping around.
+        PreviousConflict,
     ]
 );
 
@@ -279,6 +285,23 @@ impl Detail {
         (from.iter().chain(before))
             .find(|(path, c)| !self.conflict_view(path, c).settled)
             .map(|(path, c)| key(path, c))
+    }
+
+    /// The conflict `steps` away from the one the keyboard acts on, wrapping around.
+    fn step_conflict(&self, steps: isize) -> Option<Key> {
+        let all: Vec<Key> = (self.conflicts())
+            .map(|(_, path, c)| key(path, c))
+            .collect();
+        let total = all.len();
+        if total == 0 {
+            return None;
+        }
+        let at = self
+            .current_conflict()
+            .and_then(|now| all.iter().position(|one| *one == now))
+            .unwrap_or(0);
+        let next = (at as isize + steps).rem_euclid(total as isize) as usize;
+        all.into_iter().nth(next)
     }
 
     /// Conflict `key`, with its file's place in the diff.
@@ -804,7 +827,7 @@ impl Detail {
             .unwrap_or_default();
         let apply = (matches!(conflicted, Conflicted::Files(_)) && decided > 0).then(|| {
             let style = banner_action("apply-resolutions", "Apply");
-            apply_with(style, decided, entity)
+            apply_with(style, decided, entity.clone())
         });
         let (title, detail, action): (String, String, Option<AnyElement>) = match older {
             Some(older) => {
@@ -875,7 +898,75 @@ impl Detail {
                  it is."
             ),
         };
-        Some(warn_banner(title, detail, action, theme).into_any_element())
+        let banner = warn_banner(title, detail, action, theme);
+        match self.conflict_file_index(entity) {
+            Some(index) => Some(
+                v_flex()
+                    .gap(dp(6.))
+                    .child(banner)
+                    .child(index)
+                    .into_any_element(),
+            ),
+            None => Some(banner.into_any_element()),
+        }
+    }
+
+    /// A chip per conflicted file with lines to pick, saying how many are left there;
+    /// clicking goes to its first one still up.
+    fn conflict_file_index(&self, entity: WeakEntity<Detail>) -> Option<AnyElement> {
+        let mut by_file: Vec<(&str, usize, usize, usize)> = Vec::new();
+        for (ix, path, c) in self.conflicts() {
+            let picked = self.resolving.keeping.contains_key(&key(path, c));
+            match by_file.iter_mut().find(|(seen, ..)| *seen == path) {
+                Some((_, left, total, _)) => {
+                    *total += 1;
+                    *left += usize::from(!picked);
+                }
+                None => by_file.push((path, usize::from(!picked), 1, ix)),
+            }
+        }
+        // One file needs no index; the banner already says what's left.
+        if by_file.len() < 2 {
+            return None;
+        }
+        Some(
+            h_flex()
+                .flex_wrap()
+                .gap(dp(6.))
+                .children(by_file.iter().map(|(path, left, total, ix)| {
+                    let stem = path.rsplit('/').next().unwrap_or(path);
+                    let entity = entity.clone();
+                    let target = (*path).to_owned();
+                    let id: ElementId = ("conflict-file", *ix).into();
+                    button(id, format!("{stem} · {left}/{total}"))
+                        .small()
+                        .style(if *left == 0 {
+                            ButtonStyle::Ghost
+                        } else {
+                            ButtonStyle::Outline
+                        })
+                        .tooltip(format!("Go to {path}"))
+                        .on_click(move |_, _, cx| {
+                            entity
+                                .update(cx, |this, cx| {
+                                    let found = (this.conflicts())
+                                        .find(|(_, p, c)| {
+                                            *p == target
+                                                && !this.resolving.keeping.contains_key(&key(p, c))
+                                        })
+                                        .or_else(|| {
+                                            (this.conflicts()).find(|(_, p, _)| *p == target)
+                                        })
+                                        .map(|(_, p, c)| key(p, c));
+                                    if let Some(jump) = found {
+                                        this.focus_conflict(Some(jump), cx);
+                                    }
+                                })
+                                .ok();
+                        })
+                }))
+                .into_any_element(),
+        )
     }
 }
 
@@ -1079,6 +1170,16 @@ pub(super) fn conflict_keys(
         }))
         .on_action(cx.listener(|this, _: &ApplyResolutions, _, cx| {
             this.apply_resolutions(false, cx);
+        }))
+        .on_action(cx.listener(|this, _: &NextConflict, _, cx| {
+            if let Some(next) = this.step_conflict(1) {
+                this.focus_conflict(Some(next), cx);
+            }
+        }))
+        .on_action(cx.listener(|this, _: &PreviousConflict, _, cx| {
+            if let Some(last) = this.step_conflict(-1) {
+                this.focus_conflict(Some(last), cx);
+            }
         }))
 }
 
