@@ -391,16 +391,50 @@ fn label(side: Side, row: &Row, theme: &Theme) -> AnyElement {
         // Under its toggle, not a label.
         Side::Ancestor => return div().into_any_element(),
     };
+    let (pick, pick_id) = match side {
+        Side::NewBase => (Pick::NewBase, "conflict-keep-new-base"),
+        _ => (Pick::Commit, "conflict-keep-commit"),
+    };
     let empty = side_lines(row.conflict, side).is_empty();
     let text = match empty {
         true => format!("Nothing from {}", name.phrase),
         false => name.label.to_owned(),
     };
+    let actions = &row.actions;
     strip(row.layout, row.last && empty, theme)
         .h(dp(24.))
         .text_color(theme.muted_foreground)
         .child(small_icon(glyph).text_color(color))
         .child(text)
+        .when(!empty, |el| {
+            let act = actions.pick.clone();
+            el.child(
+                button(pick_id, "Use these")
+                    .small()
+                    .style(ButtonStyle::Ghost)
+                    .tooltip_with_key(
+                        format!("Keep the lines from {}", name.phrase),
+                        Some(pick_key(pick).into()),
+                    )
+                    .on_click(move |_, window, cx| act(pick, window, cx)),
+            )
+        })
+        .when(
+            side == Side::Commit && !empty && !row.conflict.new_base.is_empty(),
+            |el| {
+                let act = actions.pick.clone();
+                el.child(
+                    button("conflict-keep-both", "Use both")
+                        .small()
+                        .style(ButtonStyle::Ghost)
+                        .tooltip_with_key(
+                            format!("Keep both, {} first", row.sides[0].phrase),
+                            Some(pick_key(Pick::Both).into()),
+                        )
+                        .on_click(move |_, window, cx| act(Pick::Both, window, cx)),
+                )
+            },
+        )
         .into_any_element()
 }
 
