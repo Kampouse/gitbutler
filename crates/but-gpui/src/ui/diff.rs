@@ -221,6 +221,16 @@ pub fn rows(
                                 *next = found.at + found.new_base.len() as u32;
                             }
                             let view = view(file, found);
+                            // A conflict follows the file's sides: split lays the two
+                            // beside each other, as the pairs around it do.
+                            let view = if split {
+                                conflict::View {
+                                    split: true,
+                                    ..view
+                                }
+                            } else {
+                                view
+                            };
                             conflict::rows(rows, file_ix, found, view, total.is_none());
                         }
                     };

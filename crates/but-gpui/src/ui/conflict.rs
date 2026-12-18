@@ -3,7 +3,9 @@
 
 use std::rc::Rc;
 
-use gpui::{AnyElement, App, ElementId, Entity, SharedString, Window, div, prelude::*};
+use gpui::{
+    AnyElement, App, ElementId, Entity, SharedString, Window, div, pattern_slash, prelude::*,
+};
 
 use super::diff::{
     DiffRow, Layout, Look, OnToggle, card, digit_width, line_card, line_text, look, number_cell,
@@ -30,6 +32,10 @@ pub enum Part {
     Line(Side, usize),
     /// Shows or hides the lines before either side changed them.
     AncestorToggle,
+    /// The two sides' names beside each other, over a split conflict's lines.
+    SplitLabels,
+    /// One row of a split conflict: the new base's nth line beside the commit's nth.
+    SplitLine(usize),
     /// What's kept, or the editor writing it.
     Result,
 }
@@ -47,6 +53,8 @@ pub enum Side {
 pub struct View {
     pub settled: bool,
     pub ancestor: bool,
+    /// The two sides beside each other, as the file's split view draws the rest.
+    pub split: bool,
 }
 
 /// A side to keep, or both, the new base's first.
@@ -127,6 +135,16 @@ pub fn rows(rows: &mut Vec<DiffRow>, file: usize, conflict: &Conflict, view: Vie
     }
     if view.settled {
         part(Part::Result);
+    } else if view.split {
+        part(Part::SplitLabels);
+        let across = conflict.new_base.len().max(conflict.commit.len());
+        (0..across).for_each(|ix| part(Part::SplitLine(ix)));
+        if let Some(ancestor) = &conflict.ancestor {
+            part(Part::AncestorToggle);
+            if view.ancestor {
+                (0..ancestor.len()).for_each(|ix| part(Part::Line(Side::Ancestor, ix)));
+            }
+        }
     } else {
         for (side, lines) in [
             (Side::NewBase, &conflict.new_base),
@@ -190,6 +208,8 @@ pub fn row(part: Part, row: Row, theme: &Theme) -> AnyElement {
             )
         }
         Part::AncestorToggle => ancestor_toggle(&row, theme),
+        Part::SplitLabels => split_labels(&row, theme),
+        Part::SplitLine(ix) => split_line(ix, &row, theme),
         Part::Result => result(&row, theme),
     }
 }
@@ -381,6 +401,133 @@ fn label(side: Side, row: &Row, theme: &Theme) -> AnyElement {
         .text_color(theme.muted_foreground)
         .child(small_icon(glyph).text_color(color))
         .child(text)
+        .into_any_element()
+}
+
+/// The two sides' names beside each other over a split conflict's lines, each with its keep.
+fn split_labels(row: &Row, theme: &Theme) -> AnyElement {
+    let numbers = dp((digit_width(theme) * (row.layout.digits.max(3) + 3) as f32).round());
+    let actions = &row.actions;
+    let half = |side: Side, id: &'static str| {
+        let (name, glyph, pick) = match side {
+            Side::NewBase => (row.sides[0], row.icons[0], Pick::NewBase),
+            _ => (row.sides[1], row.icons[1], Pick::Commit),
+        };
+        let color = match side {
+            Side::NewBase => theme.derived.diff_added,
+            _ => theme.info_text,
+        };
+        let empty = side_lines(row.conflict, side).is_empty();
+        let act = actions.pick.clone();
+        let text = match empty {
+            true => format!("Nothing from {}", name.phrase),
+            false => name.label.to_owned(),
+        };
+        div()
+            .flex_1()
+            .min_w_0()
+            .h(dp(24.))
+            .flex()
+            .items_center()
+            .pl(numbers)
+            .pr(dp(8.))
+            .gap(dp(6.))
+            .text_12()
+            .child(small_icon(glyph).text_color(color))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(theme.muted_foreground)
+                    .child(text),
+            )
+            .when(!empty, |el| {
+                el.child(
+                    button(id, "Use these")
+                        .small()
+                        .style(ButtonStyle::Ghost)
+                        .tooltip_with_key(
+                            format!("Keep the lines from {}", name.phrase),
+                            Some(pick_key(pick).into()),
+                        )
+                        .on_click(move |_, window, cx| act(pick, window, cx)),
+                )
+            })
+    };
+    card(h_flex(), row.layout.flat, theme)
+        .child(half(Side::NewBase, "conflict-split-keep-new-base"))
+        .child(
+            div()
+                .flex_none()
+                .w(dp(1.))
+                .self_stretch()
+                .bg(theme.border_subtle),
+        )
+        .child(half(Side::Commit, "conflict-split-keep-commit"))
+        .into_any_element()
+}
+
+/// One row of a split conflict: the new base's line beside the commit's, either a hatched
+/// gap where the other side has more.
+fn split_line(ix: usize, row: &Row, theme: &Theme) -> AnyElement {
+    let layout = row.layout;
+    let across = row.conflict.new_base.len().max(row.conflict.commit.len());
+    let last = row.last && ix + 1 == across;
+    let id = row.conflict.at as usize * 4096 + ix;
+    let half = |side: Side, name: &'static str, corner: bool| {
+        let Some(line) = side_lines(row.conflict, side).get(ix) else {
+            // Nothing on this side: a hatched gap the other side's lines line up against.
+            return div().flex_1().min_w_0().self_stretch().bg(pattern_slash(
+                theme.border_subtle,
+                1.,
+                6.,
+            ));
+        };
+        let look = side_look(side, layout.plain, theme);
+        let sideways = match side {
+            Side::NewBase => &layout.sideways[0],
+            _ => &layout.sideways[1],
+        };
+        h_flex()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .when(layout.wrap, |el| el.items_stretch())
+            .when_some(look.bg, |el, bg| el.bg(bg))
+            .child(number_cell(
+                line.new,
+                layout.digits,
+                &look,
+                None,
+                None,
+                corner,
+                theme,
+            ))
+            .child(text_cell(
+                (name, id).into(),
+                line_text(line, look.emph, Vec::new(), None, theme),
+                layout.wrap,
+                sideways,
+                theme,
+            ))
+    };
+    line_card(("conflict-split", id).into(), last, layout, theme)
+        .child(
+            half(Side::NewBase, "conflict-split-new-base", last)
+                .when(last, |el| el.rounded_bl(dp(theme.shape.card - 1.))),
+        )
+        .child(
+            div()
+                .flex_none()
+                .w(dp(1.))
+                .self_stretch()
+                .bg(theme.border_subtle),
+        )
+        .child(
+            half(Side::Commit, "conflict-split-commit", false)
+                .when(last, |el| el.rounded_br(dp(theme.shape.card - 1.))),
+        )
         .into_any_element()
 }
 
@@ -716,6 +863,7 @@ mod tests {
         let settled = View {
             settled: true,
             ancestor: false,
+            ..Default::default()
         };
         let shown = file_rows(None, settled);
         assert_eq!(
@@ -738,6 +886,66 @@ mod tests {
         assert!(
             unchanged.contains(&11) && !unchanged.contains(&12) && unchanged.contains(&13),
             "the new base's line at 12 shows only in the conflict"
+        );
+    }
+
+    #[test]
+    fn a_split_conflict_lays_the_sides_beside_each_other() {
+        let split = View {
+            split: true,
+            ..Default::default()
+        };
+        let shown = file_rows(None, split);
+        assert_eq!(
+            parts(&shown, 0),
+            [
+                Part::Bar,
+                Part::Before(0),
+                Part::SplitLabels,
+                Part::SplitLine(0),
+                Part::After(0),
+            ],
+            "the two sides stand beside each other where they stood stacked"
+        );
+
+        let mut uneven = conflict(0, 12);
+        uneven.new_base = vec![line(12), line(13)];
+        let mut laid = Vec::new();
+        super::rows(&mut laid, 0, &uneven, split, false);
+        let across = laid
+            .iter()
+            .filter(|row| {
+                matches!(
+                    row,
+                    DiffRow::Conflict {
+                        part: Part::SplitLine(_),
+                        ..
+                    }
+                )
+            })
+            .count();
+        assert_eq!(
+            across, 2,
+            "the split rows reach across whichever side has more"
+        );
+
+        let mut settled = uneven;
+        let settled_view = View {
+            settled: true,
+            split: true,
+            ..Default::default()
+        };
+        laid.clear();
+        super::rows(&mut laid, 0, &settled, settled_view, false);
+        assert!(
+            laid.iter().all(|row| !matches!(
+                row,
+                DiffRow::Conflict {
+                    part: Part::SplitLine(_),
+                    ..
+                }
+            )),
+            "what's kept stands in for both sides even when split"
         );
     }
 }

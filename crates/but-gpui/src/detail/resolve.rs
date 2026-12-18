@@ -169,6 +169,7 @@ impl Detail {
                     .as_ref()
                     .is_some_and(|(editing, ..)| *editing == key),
             ancestor: r.ancestors.contains(&key),
+            split: false,
         }
     }
 
