@@ -165,7 +165,12 @@ impl Detail {
             })
     }
 
-    pub(super) fn conflict_view(&self, path: &str, conflict: &Conflict) -> conflict::View {
+    pub(super) fn conflict_view(
+        &self,
+        path: &str,
+        conflict: &Conflict,
+        split: bool,
+    ) -> conflict::View {
         let r = &self.resolving;
         let key = key(path, conflict);
         conflict::View {
@@ -175,7 +180,7 @@ impl Detail {
                     .as_ref()
                     .is_some_and(|(editing, ..)| *editing == key),
             ancestor: r.ancestors.contains(&key),
-            split: false,
+            split,
         }
     }
 
@@ -283,7 +288,7 @@ impl Detail {
             .map_or(0, |at| at + 1);
         let (before, from) = conflicts.split_at_checked(start)?;
         (from.iter().chain(before))
-            .find(|(path, c)| !self.conflict_view(path, c).settled)
+            .find(|(path, c)| !self.conflict_view(path, c, false).settled)
             .map(|(path, c)| key(path, c))
     }
 

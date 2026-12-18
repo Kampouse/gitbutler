@@ -2428,6 +2428,7 @@ impl Detail {
             Some(Entry::File(ix)) => files.get(ix).map(|file| &file.file.path),
             Some(Entry::Message) | None => None,
         };
+        let split = store.prefs.split;
         let rows = diff::rows(
             files,
             folded,
@@ -2443,7 +2444,7 @@ impl Detail {
             },
             |file| (self.whole_lines(file)).map(|(_, lines, _)| lines.len() as u32),
             store.prefs.split && !unfolded,
-            |file, conflict| self.conflict_view(&file.file.path, conflict),
+            |file, conflict| self.conflict_view(&file.file.path, conflict, split),
         );
         let rows = match unfolded || !self.file_folds.any() {
             true => rows,

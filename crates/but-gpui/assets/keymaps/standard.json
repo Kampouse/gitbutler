@@ -675,6 +675,7 @@
     "bindings": {
       "n": "conflict::NextConflict",
       "p": "conflict::PreviousConflict",
+      "s": "diff::ToggleSplit",
       "1": "conflict::KeepNewBase",
       "2": "conflict::KeepCommit",
       "3": "conflict::KeepBoth",
