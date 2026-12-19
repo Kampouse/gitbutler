@@ -339,6 +339,64 @@ pub fn checked_out_branch(path: &Path) -> Option<FullName> {
     repo.head().ok()?.referent_name().map(FullName::from)
 }
 
+/// `origin`'s `owner/repository` on GitHub, as its remote URL names it.
+fn github_repo(remote_url: &str) -> Option<(String, String)> {
+    let rest = remote_url
+        .strip_prefix("https://github.com/")
+        .or_else(|| remote_url.strip_prefix("ssh://git@github.com/"))
+        .or_else(|| remote_url.strip_prefix("git@github.com:"))?;
+    let (owner, repository) = rest.split_once('/')?;
+    let repository = repository.strip_suffix(".git").unwrap_or(repository);
+    (!owner.is_empty() && !repository.is_empty()).then(|| (owner.to_owned(), repository.to_owned()))
+}
+
+/// Where GitHub shows `branch` of the checkout at `path` as a pull request would,
+/// against the remote's default branch: the compare view, which needs no pull request.
+pub fn github_compare_url(path: &Path, branch: &FullName) -> Option<String> {
+    let repo = git2::Repository::open(path).ok()?;
+    let url = repo.find_remote("origin").ok()?.url().ok()?.to_owned();
+    let (owner, repository) = github_repo(&url)?;
+    let short = branch
+        .as_bstr()
+        .to_str()
+        .ok()?
+        .strip_prefix("refs/heads/")?
+        .replace('#', "%23")
+        .replace('?', "%3F")
+        .replace(' ', "%20");
+    Some(format!(
+        "https://github.com/{owner}/{repository}/compare/{short}"
+    ))
+}
+
+#[cfg(test)]
+mod github_repo_tests {
+    use super::github_repo;
+
+    #[test]
+    fn reads_the_remote_shapes() {
+        assert_eq!(
+            github_repo("git@github.com:acme/widgets.git"),
+            Some(("acme".into(), "widgets".into()))
+        );
+        assert_eq!(
+            github_repo("https://github.com/acme/widgets.git"),
+            Some(("acme".into(), "widgets".into()))
+        );
+        assert_eq!(
+            github_repo("ssh://git@github.com/acme/widgets"),
+            Some(("acme".into(), "widgets".into()))
+        );
+    }
+
+    #[test]
+    fn refuses_what_isnt_github() {
+        assert_eq!(github_repo("git@gitlab.com:acme/widgets.git"), None);
+        assert_eq!(github_repo("https://github.com/acme"), None);
+        assert_eq!(github_repo("/srv/repo"), None);
+    }
+}
+
 /// How merging `branch` into what's checked out went.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum MergeOutcome {

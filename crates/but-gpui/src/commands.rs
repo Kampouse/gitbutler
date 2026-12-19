@@ -167,7 +167,7 @@ commands! {
     Undo => "Undo",
     Redo => "Redo",
     Push => "Push" risky { phrase: push_phrase, listed: pushable },
-    OpenPullRequest => "Open pull request" { listed: has_pull_request },
+    OpenPullRequest => "Open branch on GitHub" { listed: opens_on_github },
     Fetch => "Fetch",
     Pull => "Pull",
     UpdateFromTarget => "Update workspace and worktrees" { listed: target_moved },
@@ -520,6 +520,11 @@ fn briefs_off(app: &AppView, cx: &App) -> bool {
 
 fn has_pull_request(app: &AppView, cx: &App) -> bool {
     app.pull_request_url(cx).is_some()
+}
+
+/// A pull request to open, or a branch GitHub shows as one through its compare view.
+fn opens_on_github(app: &AppView, cx: &App) -> bool {
+    has_pull_request(app, cx) || app.github_compare_url(cx).is_some()
 }
 
 /// Not where it would only say why not, as with nothing committed yet.

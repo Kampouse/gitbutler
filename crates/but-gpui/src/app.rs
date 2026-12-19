@@ -2198,6 +2198,19 @@ impl AppView {
         }
     }
 
+    /// Where GitHub shows the selected branch as a pull request would, when it has none
+    /// here: the compare view of the branch against `origin`'s default branch.
+    pub(crate) fn github_compare_url(&self, cx: &App) -> Option<String> {
+        let store = self.store.read(cx);
+        match store.selection.as_ref()? {
+            Selection::Branch(project, Some(ref_name)) => {
+                let path = store.path(project)?;
+                backend::github_compare_url(&path, ref_name)
+            }
+            _ => None,
+        }
+    }
+
     /// Register a copy of each thing the selection has to copy, as its menu offers them:
     /// its pull request's link, a commit's ID, a branch's name, a checkout's path, and why a
     /// project can't be read. The pages' own picks are the detail's.
@@ -2258,10 +2271,13 @@ impl AppView {
         let create = crate::pr::CreatePullRequest;
         match url {
             Some(url) => cx.open_url(&url),
-            None if window.is_action_available(&create, cx) => {
-                self.create_pull_request(&create, window, cx)
-            }
-            None => snack(&self.store, "No pull request here", cx),
+            None => match self.github_compare_url(cx) {
+                Some(compare) => cx.open_url(&compare),
+                None if window.is_action_available(&create, cx) => {
+                    self.create_pull_request(&create, window, cx)
+                }
+                None => snack(&self.store, "No pull request here", cx),
+            },
         }
     }
 
