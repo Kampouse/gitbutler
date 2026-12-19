@@ -333,6 +333,113 @@ pub fn merge_head_branch(path: &Path) -> Result<Option<FullName>> {
     Ok(Some(name))
 }
 
+/// The branch git has checked out in `path`, whatever the workspace makes of it.
+pub fn checked_out_branch(path: &Path) -> Option<FullName> {
+    let repo = checkout(&open(path).ok()?, None).ok()?;
+    repo.head().ok()?.referent_name().map(FullName::from)
+}
+
+/// How merging `branch` into what's checked out went.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum MergeOutcome {
+    /// Its commits are in the checked-out branch already, so nothing ran.
+    UpToDate,
+    /// The merge went through, and a merge commit was made.
+    Merged,
+    /// It stopped for decisions, as a terminal `git merge` leaves the repo, which the
+    /// review takes from there.
+    Conflicted,
+}
+
+/// Merge `branch` into the checked-out branch, leaving the repo as `git merge` would: the
+/// same state a terminal merge leaves, which the app already reviews where that stops
+/// conflicted. Outside GitButler's snapshots, as a terminal merge is, so undo doesn't
+/// cover it.
+pub fn merge_branch_into_head(path: &Path, branch: &FullName) -> Result<MergeOutcome> {
+    // Its own handle: this runs outside GitButler's gix plumbing, as a terminal merge would.
+    let repo = git2::Repository::open(path)?;
+    let git_dir = repo.path().to_owned();
+    if git_dir.join("MERGE_HEAD").exists() {
+        anyhow::bail!("A merge is already under way");
+    }
+    let head = repo.head().ok().context("Nothing is checked out")?;
+    if !head.is_branch() {
+        anyhow::bail!("A branch must be checked out to merge into");
+    }
+    let head_name = head
+        .shorthand()
+        .context("The checked-out branch has no name")?
+        .to_owned();
+    let full = branch
+        .as_bstr()
+        .to_str()
+        .context("The branch name isn't UTF-8")?
+        .to_owned();
+    let short = full.strip_prefix("refs/heads/").unwrap_or(&full).to_owned();
+    if short == head_name {
+        anyhow::bail!("{short} is what's checked out");
+    }
+    // git refuses to merge over changes, and so does this.
+    let statuses = repo.statuses(None)?;
+    if (statuses.iter()).any(|entry| {
+        let status = entry.status();
+        !(status.is_wt_new() || status.is_ignored())
+    }) {
+        anyhow::bail!("Commit or stash your changes before merging");
+    }
+    let branch_ref = repo
+        .find_branch(short.as_str(), git2::BranchType::Local)
+        .ok()
+        .context("The branch isn't local")?
+        .into_reference();
+    let theirs = repo.reference_to_annotated_commit(&branch_ref)?;
+    let analysis = repo.merge_analysis(&[&theirs])?.0;
+    if analysis.is_up_to_date() {
+        return Ok(MergeOutcome::UpToDate);
+    }
+    let head_name_ref = format!("refs/heads/{head_name}");
+    if analysis.is_fast_forward() {
+        repo.reference(&head_name_ref, theirs.id(), true, "merge: fast-forward")?;
+        repo.set_head(&head_name_ref)?;
+        repo.checkout_head(Some(git2::build::CheckoutBuilder::new().force()))?;
+        return Ok(MergeOutcome::Merged);
+    }
+    let mut checkout = git2::build::CheckoutBuilder::new();
+    checkout.conflict_style_merge(true).allow_conflicts(true);
+    repo.merge(
+        &[&theirs],
+        Some(&mut git2::MergeOptions::new()),
+        Some(&mut checkout),
+    )?;
+    if repo.index()?.has_conflicts() {
+        std::fs::write(git_dir.join("MERGE_HEAD"), format!("{}\n", theirs.id()))?;
+        std::fs::write(
+            git_dir.join("MERGE_MSG"),
+            format!("Merge branch '{short}'\n"),
+        )?;
+        Ok(MergeOutcome::Conflicted)
+    } else {
+        let mut index = repo.index()?;
+        index.write()?;
+        let tree = repo.find_tree(index.write_tree()?)?;
+        let sig = repo
+            .signature()
+            .or_else(|_| git2::Signature::now("GitButler", "gitbutler@gitbutler.com"))?;
+        let head_commit = repo.find_commit(head.peel_to_commit()?.id())?;
+        let theirs_commit = repo.find_commit(theirs.id())?;
+        repo.commit(
+            Some("HEAD"),
+            &sig,
+            &sig,
+            &format!("Merge branch '{short}'"),
+            &tree,
+            &[&head_commit, &theirs_commit],
+        )?;
+        repo.checkout_head(Some(git2::build::CheckoutBuilder::new().force()))?;
+        Ok(MergeOutcome::Merged)
+    }
+}
+
 /// Uncommitted files read before, shown again rather than read: reading them is most of a
 /// load, and an operation that changes only commits and branches leaves them as they are.
 #[derive(Default)]

@@ -35,7 +35,7 @@ use crate::app::AppView;
 use crate::app::{CopyBranchName, CopyCommitId, OpenPullRequest};
 use crate::backend::branches::{self, ApplyOutcome, DescribeBranch, OtherBranch};
 use crate::backend::upstream::{self, ACTIVITY_DAYS, TargetCommit};
-use crate::backend::{self, CommitId, DiffSource, FullName, ReviewState};
+use crate::backend::{self, Checkout, CommitId, DiffSource, FullName, ReviewState};
 use crate::clipboard;
 use crate::edits::{BRANCH_ALIASES, CherryPick, Discard};
 use crate::overlays::{MenuItem, has_keys};
@@ -323,7 +323,7 @@ impl Detail {
                 this.branches.insert(project.clone(), branches);
                 // One asked for from another page, before the listing landed, is the one
                 // selected as it arrives.
-                if let Some((owner, ref_name)) =
+                if let Some((_owner, ref_name)) =
                     this.wanted.clone().filter(|(owner, _)| owner == &project)
                 {
                     if let Some(branches) = this.branches.get_mut(&project) {
@@ -1047,6 +1047,41 @@ impl Detail {
             MenuItem::command(&CopyBranchName, cx).separated(),
             MenuItem::command(&EditDescription, cx),
         ];
+        // Merging goes into what's checked out, which another branch of this list can,
+        // wherever it's local: git stops conflicted into the review of the merge.
+        let head = self.store.read(cx).workspace(project).and_then(|ws| {
+            ws.branches_in(&Checkout::Main)
+                .next()
+                .map(|head| (head.ref_name.clone(), head.name.clone()))
+        });
+        // A plain repo with nothing applied still has git's own checked-out branch to
+        // merge into.
+        let head = head.or_else(|| {
+            let path = self.store.read(cx).path(project)?;
+            let ref_name = backend::checked_out_branch(&path)?;
+            let name = ref_name
+                .as_bstr()
+                .to_str()
+                .ok()?
+                .strip_prefix("refs/heads/")?
+                .to_owned();
+            Some((Some(ref_name), name))
+        });
+        let head = head.filter(|(head_ref, _)| head_ref.as_ref() != Some(ref_name));
+        if local && let Some((_, head_name)) = head {
+            let (detail, project, ref_name) =
+                (cx.entity().downgrade(), project.clone(), ref_name.clone());
+            items.insert(
+                1,
+                MenuItem::new(format!("Merge into {head_name}"), move |_, window, cx| {
+                    (detail.update(cx, |detail, cx| {
+                        detail.merge_other_branch(&project, &ref_name, window, cx)
+                    }))
+                    .ok();
+                })
+                .separated(),
+            );
+        }
         // Of this branch wherever the keys are: its ⋯ gives them to the diff.
         if local {
             let (detail, project, ref_name) =
@@ -1219,6 +1254,95 @@ impl Detail {
                     })
                 },
             )
+        });
+    }
+
+    /// Merge local branch `ref_name` into what's checked out. Where git stops conflicted,
+    /// reading the repo again is what lands in the merge review, as after a terminal merge.
+    fn merge_other_branch(
+        &mut self,
+        project: &ProjectId,
+        ref_name: &FullName,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(branch) = self.listed_branch(project, ref_name).filter(|b| b.local) else {
+            return;
+        };
+        let ref_name = branch.ref_name.clone();
+        let (project, name) = (project.clone(), branch.name.clone());
+        // The dev harness drives the merge without the native confirm, which its synthetic
+        // clicks can't reach.
+        if cfg!(feature = "dev-script") {
+            self.merge_confirmed(&project, &ref_name, cx);
+            return;
+        }
+        self.app.update_later(window, cx, move |app, window, cx| {
+            app.confirm_then(
+                Some(Selection::Project(project.clone())),
+                format!("Merge {name}?"),
+                "Where git stops conflicted, the merge review opens: what each side \
+                 says, a decision at a time.",
+                "Merge",
+                window,
+                cx,
+                move |app, cx| {
+                    app.store.update(cx, |store, cx| {
+                        let merged_name = name.clone();
+                        store.apply(
+                            &project,
+                            "Merge",
+                            Overlay::default(),
+                            backend::MergeBranchIntoHead { branch: ref_name },
+                            move |store, outcome, cx| match outcome {
+                                backend::MergeOutcome::Conflicted => store.snack(
+                                    format!("Merging {merged_name} — review what each side says"),
+                                    cx,
+                                ),
+                                backend::MergeOutcome::Merged => {
+                                    store.snack(format!("Merged {merged_name}"), cx)
+                                }
+                                backend::MergeOutcome::UpToDate => {
+                                    store.snack(format!("{merged_name} is already in"), cx)
+                                }
+                            },
+                            cx,
+                        );
+                    });
+                },
+            );
+        });
+    }
+
+    /// The merge, once it's been confirmed: the op runs and says how it went.
+    fn merge_confirmed(
+        &mut self,
+        project: &ProjectId,
+        ref_name: &FullName,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(branch) = self.listed_branch(project, ref_name).filter(|b| b.local) else {
+            return;
+        };
+        let name = branch.name.clone();
+        let (project, ref_name) = (project.clone(), ref_name.clone());
+        self.store.update(cx, |store, cx| {
+            store.apply(
+                &project,
+                "Merge",
+                Overlay::default(),
+                backend::MergeBranchIntoHead { branch: ref_name },
+                move |store, outcome, cx| match outcome {
+                    backend::MergeOutcome::Conflicted => {
+                        store.snack(format!("Merging {name} — review what each side says"), cx)
+                    }
+                    backend::MergeOutcome::Merged => store.snack(format!("Merged {name}"), cx),
+                    backend::MergeOutcome::UpToDate => {
+                        store.snack(format!("{name} is already in"), cx)
+                    }
+                },
+                cx,
+            );
         });
     }
 

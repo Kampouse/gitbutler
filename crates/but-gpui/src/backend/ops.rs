@@ -6,6 +6,7 @@
 
 use gitbutler_repo::hooks::{ErrorData, HookResult, MessageHookResult};
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result, bail};
@@ -1626,6 +1627,28 @@ impl Intent for DeleteBranchAndCommits {
                 },
             )?;
             Ok(())
+        })
+    }
+}
+
+/// Merge `branch` into what's checked out, leaving the repo as a terminal `git merge`
+/// would: conflicted, the review takes over; clean, the merge commit is made.
+#[derive(Clone)]
+pub struct MergeBranchIntoHead {
+    pub branch: FullName,
+}
+
+impl Intent for MergeBranchIntoHead {
+    type Done = super::MergeOutcome;
+
+    fn apply(self, run: &mut Run) -> Result<super::MergeOutcome> {
+        run.locked(|ctx, _perm| {
+            let repo = ctx.repo.get()?;
+            let path = repo
+                .workdir()
+                .map(Path::to_owned)
+                .unwrap_or_else(|| repo.path().to_owned());
+            super::merge_branch_into_head(&path, &self.branch)
         })
     }
 }

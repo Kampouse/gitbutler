@@ -1796,6 +1796,7 @@ dependencies = [
  "deltoids",
  "embed-resource",
  "futures",
+ "git2",
  "gitbutler-filemonitor",
  "gitbutler-operating-modes",
  "gitbutler-project",
