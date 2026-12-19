@@ -365,7 +365,6 @@ impl Detail {
                 .child(diff_stats(
                     file.additions as u32,
                     file.deletions as u32,
-                    false,
                     theme,
                 ))
         });
@@ -451,7 +450,6 @@ fn uncommitted_list(checkout: &Checkout, theme: &Theme, cx: &App) -> AnyElement 
             .child(diff_stats(
                 file.additions as u32,
                 file.deletions as u32,
-                false,
                 theme,
             ))
     });

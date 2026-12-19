@@ -12,18 +12,11 @@ use crate::*;
 /// room.
 const THOUSANDS_FROM: u32 = 100_000;
 
-/// The lines a file or a change adds and removes, `solid` when it sits on a solid selection,
-/// whose own colours it then takes.
-pub fn diff_stats(added: u32, removed: u32, solid: bool, theme: &Theme) -> Div {
+/// The lines a file or a change adds and removes.
+pub fn diff_stats(added: u32, removed: u32, theme: &Theme) -> Div {
     // One run of text, coloured in parts: a list draws this on every row.
     let (text, [added, removed]) = stats_text(added, removed);
-    let [safe, danger] = match solid {
-        true => [
-            theme.derived.inverse_success_text,
-            theme.derived.inverse_danger_text,
-        ],
-        false => [theme.success_text, theme.danger_text],
-    };
+    let [safe, danger] = [theme.success_text, theme.danger_text];
     let colors = [(added, safe), (removed, danger)]
         .into_iter()
         .filter(|(range, _)| !range.is_empty())

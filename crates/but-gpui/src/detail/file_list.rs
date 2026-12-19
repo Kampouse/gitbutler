@@ -1224,7 +1224,7 @@ impl Detail {
                     ),
             )
             .child(faint(plural(files.len(), "file"), theme).flex_none())
-            .child(diff_stats(added, removed, false, theme))
+            .child(diff_stats(added, removed, theme))
             .children(diff::change_scale(added, removed, theme));
         let height = files.len() as f32 * theme.sizes.control + 8.;
         let prefix = format!("{dir}/");

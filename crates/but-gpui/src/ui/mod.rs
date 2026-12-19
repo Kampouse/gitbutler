@@ -461,23 +461,21 @@ pub fn fold_button<V: 'static>(
     }
 }
 
-/// A row of a side list: its selection solid while the list holds the focus, as the
-/// navigator's and the file list's are.
+/// A row of a side list: its selection at full wash while the list holds the focus, as
+/// the navigator's and the file list's are.
 pub fn side_row(
     id: impl Into<ElementId>,
     selected: bool,
     solid: bool,
     theme: &Theme,
 ) -> Stateful<Div> {
-    list_row(id, selected, theme).when(selected && solid, |el| {
-        el.bg(theme.inverse).text_color(theme.inverse_foreground)
-    })
+    list_row(id, selected, theme).when(selected && solid, |el| el.bg(theme.primary_wash_strong))
 }
 
-/// `el`, a row's secondary text, softened against a solid selection `on` it.
+/// `el`, a row's secondary text, softened against a selection `on` it.
 pub fn quiet(el: Div, on: bool, theme: &Theme) -> Div {
     el.flex_none()
-        .when(on, |el| el.text_color(theme.inverse_muted_foreground))
+        .when(on, |el| el.text_color(theme.muted_foreground))
 }
 
 /// Where row `ix` of `list` was last drawn, while some of it shows: where ⇧F10 opens the menu
@@ -498,7 +496,7 @@ pub fn joined(
     theme: &Theme,
 ) -> Stateful<Div> {
     let line = match solid {
-        true => theme.derived.joined_line_on_solid,
+        true => theme.border_subtle,
         false => theme.secondary,
     };
     row.when(above, |el| {

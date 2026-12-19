@@ -261,7 +261,7 @@ impl Detail {
                     .text_color(theme.subtle_foreground)
                     .child(dir),
             )
-            .children(stats.map(|stats| diff_stats(stats.additions, stats.deletions, false, theme)))
+            .children(stats.map(|stats| diff_stats(stats.additions, stats.deletions, theme)))
             .when(!goes, |el| {
                 el.child(
                     div()

@@ -2280,7 +2280,7 @@ pub(super) fn files_toggle(
         .child(icon(glyph).text_color(theme.muted_foreground))
         .when_some(counts, |el, (n, added, removed)| {
             el.child(count_badge(n, theme))
-                .child(diff_stats(added, removed, false, theme))
+                .child(diff_stats(added, removed, theme))
         })
 }
 

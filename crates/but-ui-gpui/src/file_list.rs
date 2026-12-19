@@ -89,7 +89,8 @@ pub fn chain_guides(rows: &[(usize, bool)]) -> Vec<Vec<Guide>> {
 ///   [`FileList::on_open_filter`], [`FileList::filter`] and the rest.
 /// - The rows scroll, a hairline under the header once they've moved. A long list goes in
 ///   [`FileList::virtualised`], whose rows take the pixel between them themselves.
-/// - A selected row is solid while the list holds the selection focus: pass `focused` to its rows.
+/// - A selected row is washed at full strength while the list holds the selection focus: pass
+///   `focused` to its rows.
 #[derive(IntoElement)]
 pub struct FileList {
     base: Div,
@@ -362,7 +363,7 @@ impl RenderOnce for FileListHeader {
                     .tooltip(Tooltip::text(plural(self.count, "file") + " changed"))
                     .child(count_badge(self.count, &theme))
                     .when(self.added + self.removed > 0, |el| {
-                        el.child(diff_stats(self.added, self.removed, false, &theme))
+                        el.child(diff_stats(self.added, self.removed, &theme))
                     }),
             );
 
@@ -503,8 +504,8 @@ const STEP_GAP: f32 = 4.;
 ///   open, its files say it.
 /// - The row has no ⋯: its menu opens with a right-click, which the host handles on the row, so
 ///   the last cell always says what happened and the letters read down the list.
-/// - `selected` grounds the row; `focused`, while its list holds the selection focus, makes that
-///   solid, with the row's contents inverted. `key_focused`, while the keys move the selection,
+/// - `selected` grounds the row; `focused`, while its list holds the selection focus, washes
+///   that ground at full strength. `key_focused`, while the keys move the selection,
 ///   shows a directory's chevron in its folder's place, as the pointer does.
 #[derive(IntoElement)]
 pub struct FileListItem {
@@ -716,16 +717,8 @@ impl FileListItem {
     /// right-click menu, what a press does before a click.
     pub fn row(self, cx: &App) -> Stateful<Div> {
         let theme = Theme::get(cx).clone();
-        let solid = self.selected && self.focused;
-        // On the solid ground the row's quieter parts read in the inverted muted colour.
-        let muted = match solid {
-            true => theme.inverse_muted_foreground,
-            false => theme.muted_foreground,
-        };
-        let guide_color = match solid {
-            true => theme.derived.inverse_guide,
-            false => theme.derived.guide,
-        };
+        let muted = theme.muted_foreground;
+        let guide_color = theme.derived.guide;
         let faded = |el: Div| el.when(self.reviewed, |el| el.opacity(0.5));
         // An open directory's files say what happened to them, so its own totals wait until it
         // folds.
@@ -766,13 +759,7 @@ impl FileListItem {
                 .justify_center()
                 .when(!key_focused, |el| el.opacity(0.))
                 .group_hover(ROW, |s| s.opacity(1.))
-                .child(toggle(
-                    folded,
-                    self.on_toggle_folded,
-                    &self.name,
-                    solid,
-                    &theme,
-                ))
+                .child(toggle(folded, self.on_toggle_folded, &self.name, &theme))
         });
         let glyph = h_flex()
             .flex_none()
@@ -792,22 +779,13 @@ impl FileListItem {
         // The checkbox, always shown, before the icon, so it indents with what it checks.
         let checkbox = self.checkbox.map(|(check, on_click)| {
             h_flex().flex_none().size(dp(14.)).justify_center().child(
-                checkbox_on(
-                    "check",
-                    check,
-                    if solid {
-                        theme.inverse
-                    } else {
-                        theme.background
-                    },
-                    &theme,
-                )
-                // Checking a file doesn't press the row under it.
-                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(move |event, window, cx| {
-                    cx.stop_propagation();
-                    on_click(event, window, cx);
-                }),
+                checkbox_on("check", check, theme.background, &theme)
+                    // Checking a file doesn't press the row under it.
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(move |event, window, cx| {
+                        cx.stop_propagation();
+                        on_click(event, window, cx);
+                    }),
             )
         });
         let lead = h_flex()
@@ -821,11 +799,8 @@ impl FileListItem {
                 true => format!("{directory}/"),
                 false => directory.to_string(),
             };
-            // Subtle, so the name reads first; on the solid ground, the inverted muted colour.
-            let color = match solid {
-                true => muted,
-                false => theme.subtle_foreground,
-            };
+            // Subtle, so the name reads first.
+            let color = theme.subtle_foreground;
             // Cut in the middle, so the end that tells two folders apart stays.
             truncated(matched(text, self.directory_matches))
                 .text_ellipsis_middle()
@@ -864,10 +839,7 @@ impl FileListItem {
                 div()
                     .id("status")
                     .aria_label("Editing")
-                    .child(icon(Icon::Edit).text_color(match solid {
-                        true => muted,
-                        false => theme.subtle_foreground,
-                    })),
+                    .child(icon(Icon::Edit).text_color(theme.subtle_foreground)),
             )
         } else if self.reviewed {
             Some(
@@ -892,10 +864,7 @@ impl FileListItem {
                 div()
                     .id("status")
                     .text_12()
-                    .text_color(match solid {
-                        true => muted,
-                        false => theme.subtle_foreground,
-                    })
+                    .text_color(theme.subtle_foreground)
                     .child(count.to_string())
             })
         };
@@ -924,17 +893,21 @@ impl FileListItem {
             .pr(dp(tokens::SPACE_SM))
             .rounded(dp(theme.shape.control))
             .text_color(theme.foreground)
-            .map(|el| match (self.selected, solid) {
-                (true, true) => el.bg(theme.inverse).text_color(theme.inverse_foreground),
-                (true, false) => el.bg(theme.selected_inactive),
-                (false, _) => el.hover(|el| el.bg(theme.hover)),
+            .map(|el| match self.selected {
+                true => el.bg(if self.focused {
+                    theme.primary_wash_strong
+                } else {
+                    theme.selected_inactive
+                }),
+                false => el.hover(|el| el.bg(theme.hover)),
             })
             .when(self.selected && self.joined.1, |el| el.rounded_b_none())
             // The pixel between this row and the one above, filled with the selection, and the
             // faint line across it, set in from the ends as the row's contents are.
             .when(self.selected && self.joined.0, |el| {
-                let (fill, line) = match solid {
-                    true => (theme.inverse, theme.derived.joined_line_on_solid),
+                let at_full = self.focused;
+                let (fill, line) = match at_full {
+                    true => (theme.primary_wash_strong, theme.border_subtle),
                     false => (theme.selected_inactive, theme.secondary),
                 };
                 el.relative()
@@ -969,7 +942,7 @@ impl FileListItem {
             )
             .child(label)
             .when(added + removed > 0, |el| {
-                el.child(faded(diff_stats(added, removed, solid, &theme)))
+                el.child(faded(diff_stats(added, removed, &theme)))
             })
             .children(
                 self.marks
@@ -1060,15 +1033,12 @@ pub(crate) fn guide(kind: Guide, past: f32, flush: bool, radius: f32, color: Hsl
 
 /// A directory's chevron, in its folder's place and the folder's ink. One that folds on its own
 /// click takes a ground under the pointer, wider than the folder.
-fn toggle(folded: bool, on_toggle: Option<OnClick>, name: &str, solid: bool, theme: &Theme) -> Div {
+fn toggle(folded: bool, on_toggle: Option<OnClick>, name: &str, theme: &Theme) -> Div {
     let glyph = match folded {
         true => Icon::ChevronRight,
         false => Icon::ChevronDown,
     };
-    let (ink, ground) = match solid {
-        true => (theme.inverse_muted_foreground, theme.inverse_ghost_hover),
-        false => (theme.muted_foreground, theme.hover),
-    };
+    let (ink, ground) = (theme.muted_foreground, theme.hover);
     let chevron = small_icon(glyph).text_color(ink);
     let Some(on_toggle) = on_toggle else {
         return div().flex().child(chevron);

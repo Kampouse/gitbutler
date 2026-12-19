@@ -537,16 +537,8 @@ pub fn file_header(
 ) -> AnyElement {
     let (name, dir) = split_path(&file.file.path);
     let (added, removed) = file.stats();
-    // Under the cursor, as a list's selected row: solid with its text inverted while the diff
-    // has the keys, faint while they're elsewhere.
-    let on = decor.current && decor.solid;
-    let soft = |color| {
-        if on {
-            theme.inverse_muted_foreground
-        } else {
-            color
-        }
-    };
+    // Under the cursor, as a list's selected row: washed at full strength while the diff
+    // has the keys, faint while they're elsewhere. The text keeps its colours on either.
     let titled = decor.titled;
     card(h_flex(), decor.flat, theme)
         .id(("diff-file", ix))
@@ -567,7 +559,7 @@ pub fn file_header(
         // A title is marked only while the keys act on it.
         .when(decor.current && (decor.solid || !titled), |el| {
             el.bg(match decor.solid {
-                true => theme.inverse,
+                true => theme.primary_wash_strong,
                 false => theme.selected_on_card(),
             })
         })
@@ -588,7 +580,7 @@ pub fn file_header(
                 .pl(dp(10.))
                 .pr(dp(4.))
                 .mr(dp(-4.))
-                .child(fold::chevron("fold", open, soft(theme.muted_foreground)));
+                .child(fold::chevron("fold", open, theme.muted_foreground));
             el.child(match decor.fold {
                 Some(fold) => chevron
                     .role(Role::Button)
@@ -612,11 +604,7 @@ pub fn file_header(
                     div()
                         .flex_none()
                         .when(titled, |el| el.text_14().semibold())
-                        .text_color(if on {
-                            theme.inverse_foreground
-                        } else {
-                            theme.foreground
-                        })
+                        .text_color(theme.foreground)
                         .child(name.to_owned()),
                 )
                 // Cut in the middle, as the folder's end tells two files of one name apart.
@@ -626,7 +614,7 @@ pub fn file_header(
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .text_ellipsis_middle()
-                        .text_color(soft(theme.subtle_foreground))
+                        .text_color(theme.subtle_foreground)
                         .child(match &file.file.previous_path {
                             Some(previous) => format!("{dir}  ← {previous}"),
                             None => dir.to_owned(),
@@ -637,12 +625,12 @@ pub fn file_header(
                 .children((file.file.mode_change()).map(|mode| {
                     faint(mode, theme)
                         .flex_none()
-                        .text_color(soft(theme.subtle_foreground))
+                        .text_color(theme.subtle_foreground)
                 })),
         )
         .when(file.file.conflicted, |el| el.child(conflicted_badge(theme)))
         .when(!decor.uncounted, |el| {
-            el.child(diff_stats(added, removed, on, theme))
+            el.child(diff_stats(added, removed, theme))
                 .children(change_scale(added, removed, theme))
         })
         // Parts what the file changed from what can be done to it.
@@ -653,10 +641,7 @@ pub fn file_header(
                     .w(fixed(1.))
                     .h(dp(20.))
                     .mx(dp(2.))
-                    .bg(match on {
-                        true => theme.inverse_soft,
-                        false => theme.border_subtle,
-                    }),
+                    .bg(theme.border_subtle),
             )
         })
         .children(decor.trailing)
@@ -720,17 +705,9 @@ pub fn hunk_header(
     theme: &Theme,
     decor: HeaderDecor,
 ) -> AnyElement {
-    // Under the cursor, as a list's selected row: solid with its text inverted while the diff
-    // has the keys, faint while they're elsewhere.
-    let on = decor.current && decor.solid;
-    let soft = |color| {
-        if on {
-            theme.inverse_muted_foreground
-        } else {
-            color
-        }
-    };
-    let title = match (unmodified, scopes(named, on, theme)) {
+    // Under the cursor, as a list's selected row: washed at full strength while the diff
+    // has the keys, faint while they're elsewhere. The text keeps its colours on either.
+    let title = match (unmodified, scopes(named, theme)) {
         // Nothing hidden and no scope to name: the `@@` header says where the hunk is,
         // unless the lines around it name its scopes.
         (0, None) if hunk.scope.is_empty() => Some(
@@ -754,7 +731,7 @@ pub fn hunk_header(
                     el.child(
                         div()
                             .flex_none()
-                            .text_color(soft(theme.subtle_foreground))
+                            .text_color(theme.subtle_foreground)
                             .child("·"),
                     )
                     .child(scopes)
@@ -776,12 +753,12 @@ pub fn hunk_header(
                 .rounded(dp(theme.shape.card))
                 // The rest fainter than one under the cursor while the keys are elsewhere.
                 .bg(match (decor.current, decor.solid) {
-                    (true, true) => theme.inverse,
+                    (true, true) => theme.primary_wash_strong,
                     (true, false) => theme.selected_inactive,
                     (false, _) => theme.hover,
                 })
                 .text_12()
-                .text_color(soft(theme.derived.diff_line_number))
+                .text_color(theme.derived.diff_line_number)
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .when_some(decor.blink, |el, n| {
@@ -791,13 +768,7 @@ pub fn hunk_header(
                 })
                 // The owner shows the hidden lines on a click.
                 .when(unmodified > 0, |el| {
-                    el.hover(|el| {
-                        el.text_color(if on {
-                            theme.inverse_foreground
-                        } else {
-                            theme.foreground
-                        })
-                    })
+                    el.hover(|el| el.text_color(theme.foreground))
                 })
                 .children(decor.leading)
                 .child(div().flex_1().min_w_0().overflow_hidden().children(title))
@@ -805,7 +776,7 @@ pub fn hunk_header(
                     el.child(
                         div()
                             .flex_none()
-                            .text_color(soft(theme.subtle_foreground))
+                            .text_color(theme.subtle_foreground)
                             .child("not included"),
                     )
                 })
@@ -1470,7 +1441,7 @@ fn outline_box((top, bottom): (bool, bool), theme: &Theme) -> gpui::Div {
 
 /// The scopes a hunk names, as a breadcrumb that keeps the innermost one readable, `on` a
 /// solid selection. None when it names none.
-fn scopes(scope: &[String], on: bool, theme: &Theme) -> Option<AnyElement> {
+fn scopes(scope: &[String], theme: &Theme) -> Option<AnyElement> {
     let (inner, outer) = scope.split_last()?;
     let breadcrumb = h_flex()
         .flex_1()
@@ -1484,22 +1455,14 @@ fn scopes(scope: &[String], on: bool, theme: &Theme) -> Option<AnyElement> {
                 .flex_shrink(1.)
                 .min_w_0()
                 .gap(dp(6.))
-                .text_color(if on {
-                    theme.inverse_muted_foreground
-                } else {
-                    theme.subtle_foreground
-                })
+                .text_color(theme.subtle_foreground)
                 .child(div().min_w_0().truncate().child(scope.clone()))
                 .child("›")
         }))
         .child(
             div()
                 .flex_none()
-                .text_color(if on {
-                    theme.inverse_foreground
-                } else {
-                    theme.foreground
-                })
+                .text_color(theme.foreground)
                 .child(inner.clone()),
         );
     Some(breadcrumb.into_any_element())

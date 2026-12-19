@@ -302,7 +302,7 @@ impl Detail {
             h_flex()
                 .gap(dp(5.))
                 .child(plural(files, "file"))
-                .child(diff_stats(added, removed, false, theme))
+                .child(diff_stats(added, removed, theme))
         };
         let written = sized(changed.files as usize, changed.additions, changed.deletions);
         match self.brief_sizes_differ(page) {
@@ -378,7 +378,7 @@ impl Detail {
                 let row = h_flex()
                     .gap_x(dp(5.))
                     .child(plural(files, "file"))
-                    .child(diff_stats(tests.added, tests.removed, false, theme));
+                    .child(diff_stats(tests.added, tests.removed, theme));
                 Some(measure("Tests", row, theme))
             }
         }
