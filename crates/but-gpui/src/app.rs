@@ -136,7 +136,13 @@ actions!(
 actions!(pr, [OpenPullRequest]);
 actions!(
     review,
-    [AddComment, ResolveComments, ReplyToComment, CopyReview]
+    [
+        AddComment,
+        ResolveComments,
+        ReplyToComment,
+        CopyReview,
+        StartAgentReview
+    ]
 );
 actions!(
     tiling,
@@ -2306,6 +2312,23 @@ impl AppView {
         };
         let markdown = crate::backend::review_markdown(&backend::review_notes(&path, &sha));
         crate::clipboard::copy_saying(&self.store, markdown, "Copied the review as markdown", cx);
+    }
+
+    /// Hand the selected branch to the agent whole, pinned comments or a fresh read.
+    fn start_agent_review(
+        &mut self,
+        _: &StartAgentReview,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let got = self.branch_of_selection(cx);
+        let Some((project, Some(ref_name))) = got else {
+            return;
+        };
+        let detail = self.detail.clone();
+        detail.update(cx, |detail, cx| {
+            detail.start_agent_review_selected(&project, &ref_name, window, cx)
+        });
     }
 
     fn open_pull_request(
@@ -5918,6 +5941,7 @@ impl Render for AppView {
             .on_action(cx.listener(Self::resolve_comments))
             .on_action(cx.listener(Self::reply_to_comment))
             .on_action(cx.listener(Self::copy_review))
+            .on_action(cx.listener(Self::start_agent_review))
             .on_action(cx.listener(|this, _: &ToggleRead, _, cx| {
                 if let Some(selection) = this.selection(cx) {
                     (this.store).update(cx, |store, cx| store.toggle_read(&selection, cx))

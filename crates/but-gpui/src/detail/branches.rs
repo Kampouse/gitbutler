@@ -1077,13 +1077,67 @@ impl Detail {
         );
         let sent_note = format!("Review of {ref_name} sent to Hermes");
         let _hermes = cx.spawn(async move |this, cx| {
-            let sent =
-                backend::run(move || backend::hermes_submit(&path, &branch, &tip, count, open))
-                    .await;
+            let sent = backend::run(move || {
+                backend::hermes_submit(&path, &branch, &tip, count, open, "review_submit")
+            })
+            .await;
             this.update(cx, |this, cx| {
                 let note = match sent {
                     Ok(()) => sent_note,
                     Err(err) => format!("Hermes didn't take the review: {err}"),
+                };
+                this.store.update(cx, |store, cx| store.snack(note, cx));
+            })
+            .ok();
+        });
+        self._hermes_load = _hermes;
+    }
+
+    /// The command's way in: the branch named, wherever the selection says it is.
+    pub(crate) fn start_agent_review_selected(
+        &mut self,
+        project: &ProjectId,
+        ref_name: &FullName,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(branch) = self.listed_branch(project, ref_name) else {
+            return;
+        };
+        let tip = branch.tip.0.to_string();
+        self.start_agent_review(project, ref_name, tip, window, cx);
+    }
+
+    /// Point the agent at this branch whole: whatever comments are pinned stay its
+    /// checklist, and with none it reads the branch's contribution fresh. One poke,
+    /// the review comes back to Jean's chat.
+    fn start_agent_review(
+        &mut self,
+        project: &ProjectId,
+        ref_name: &FullName,
+        tip: String,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(path) = self.store.read(cx).path(project) else {
+            return;
+        };
+        let branch = ref_name.to_string();
+        let notes = backend::review_notes(&path, &tip);
+        let (count, open) = (
+            notes.len(),
+            notes.iter().filter(|note| !note.resolved).count(),
+        );
+        let sent_note = format!("Agent review of {ref_name} started");
+        let _hermes = cx.spawn(async move |this, cx| {
+            let sent = backend::run(move || {
+                backend::hermes_submit(&path, &branch, &tip, count, open, "review_start")
+            })
+            .await;
+            this.update(cx, |this, cx| {
+                let note = match sent {
+                    Ok(()) => sent_note,
+                    Err(err) => format!("Agent review didn't start: {err}"),
                 };
                 this.store.update(cx, |store, cx| store.snack(note, cx));
             })
@@ -1131,6 +1185,22 @@ impl Detail {
                 .to_owned();
             Some((Some(ref_name), name))
         });
+        // A branch handed to the agent whole: pinned comments or a fresh read, the
+        // review lands in Jean's chat either way.
+        if local && let Some(branch) = self.listed_branch(project, ref_name) {
+            let tip = branch.tip.0.to_string();
+            let (detail, project, ref_name) =
+                (cx.entity().downgrade(), project.clone(), ref_name.clone());
+            items.push(
+                MenuItem::new("Start agent review", move |_, window, cx| {
+                    (detail.update(cx, |detail, cx| {
+                        detail.start_agent_review(&project, &ref_name, tip.clone(), window, cx)
+                    }))
+                    .ok();
+                })
+                .separated(),
+            );
+        }
         // The review comments pinned to this branch go to Hermes with one poke, which
         // starts the pass where Jean's chat is, no relaying by hand.
         if local && let Some((tip, _count, open)) = self.review_at_tip(project, ref_name, cx) {

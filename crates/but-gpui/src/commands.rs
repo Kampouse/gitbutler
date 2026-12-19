@@ -7,9 +7,9 @@ use crate::app::{
     ActualSize, AddComment, AddProject, AppView, ChangeTheme, CheckForUpdates, CopyReview,
     CopySelection, Fetch, FocusChanges, FocusDiff, FocusNavigator, FocusTerminals, NewBranch,
     NewBranchOnTop, OpenPullRequest, Pull, Push, Quit, Redo, ReplyToComment, ResolveComments,
-    StartAmend, StartCommit, ToggleDetail, ToggleFileTree, ToggleFullScreen, ToggleNavigator,
-    ToggleNavigatorPlace, ToggleTerminalOverview, Undo, UpdateFromTarget, UpdateWorkspace,
-    UpdateWorktrees, ZoomIn, ZoomOut,
+    StartAgentReview, StartAmend, StartCommit, ToggleDetail, ToggleFileTree, ToggleFullScreen,
+    ToggleNavigator, ToggleNavigatorPlace, ToggleTerminalOverview, Undo, UpdateFromTarget,
+    UpdateWorkspace, UpdateWorktrees, ZoomIn, ZoomOut,
 };
 use crate::backend::{FullName, Workspace};
 use crate::detail::{FoldFile, NextFile, NextHunk, PreviousFile, PreviousHunk, UnfoldFile};
@@ -173,6 +173,7 @@ commands! {
     ResolveComments => "Resolve comments" { listed: resolvable },
     ReplyToComment => "Reply to comment" { listed: resolvable },
     CopyReview => "Copy review as markdown" { listed: reviewable },
+    StartAgentReview => "Start agent review" { listed: agent_reviewable },
     Fetch => "Fetch",
     Pull => "Pull",
     UpdateFromTarget => "Update workspace and worktrees" { listed: target_moved },
@@ -535,6 +536,11 @@ fn commentable(app: &AppView, cx: &App) -> bool {
 /// Comments pinned on the file under the cursor, to resolve or answer.
 fn resolvable(app: &AppView, cx: &App) -> bool {
     app.detail.read(cx).resolvable(cx)
+}
+
+/// A branch for an agent to take whole, wherever the selection names one.
+fn agent_reviewable(app: &AppView, cx: &App) -> bool {
+    matches!(app.branch_of_selection(cx), Some((_, Some(_))))
 }
 
 /// A review pinned on the tip, worth copying as markdown.

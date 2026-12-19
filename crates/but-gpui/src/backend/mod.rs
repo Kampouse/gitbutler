@@ -423,6 +423,7 @@ pub fn hermes_submit(
     tip: &str,
     count: usize,
     open: usize,
+    event: &str,
 ) -> Result<()> {
     let repo = git2::Repository::open(path)?;
     let url = repo
@@ -432,6 +433,7 @@ pub fn hermes_submit(
         .context("no origin to name the repo by")?;
     let (owner, repository) = github_repo(&url).context("origin isn't a GitHub remote")?;
     let body = serde_json::json!({
+        "event_type": event,
         "repo": format!("{owner}/{repository}"),
         "branch": branch,
         "tip": tip,
@@ -439,23 +441,29 @@ pub fn hermes_submit(
         "open": open,
     })
     .to_string();
-    let mut mac = hmac::Hmac::<Sha256>::new_from_slice(hermes_webhook_secret()?.as_bytes())?;
+    push_review(path, branch)?;
+    hermes_post(&hermes_webhook_url(), &hermes_webhook_secret()?, body)
+}
+
+/// The signed POST itself, so tests can point it at their own listener.
+fn hermes_post(url: &str, secret: &str, body: String) -> Result<()> {
+    let mut mac = hmac::Hmac::<Sha256>::new_from_slice(secret.as_bytes())?;
     mac.update(body.as_bytes());
     let signature: String = (mac.finalize().into_bytes().iter())
         .map(|byte| format!("{byte:02x}"))
         .collect();
-    let client = but_http::client_builder()?
-        .timeout(std::time::Duration::from_secs(5))
-        .build()?;
-    push_review(path, branch)?;
-    let response = runtime().block_on(
+    let response = runtime().block_on(async {
+        let client = but_http::client_builder()?
+            .timeout(std::time::Duration::from_secs(5))
+            .build()?;
         client
-            .post(hermes_webhook_url())
+            .post(url)
             .header("X-Hub-Signature-256", format!("sha256={signature}"))
             .header("Content-Type", "application/json")
             .body(body)
-            .send(),
-    )?;
+            .send()
+            .await
+    })?;
     if !response.status().is_success() {
         anyhow::bail!("Hermes didn't take the review ({})", response.status());
     }
@@ -677,7 +685,8 @@ pub fn head_commit(path: &Path) -> Option<String> {
 #[cfg(test)]
 mod review_note_tests {
     use super::{
-        ReviewComment, add_review_note, resolve_review_notes, review_markdown, review_notes,
+        ReviewComment, Sha256, add_review_note, hermes_post, resolve_review_notes, review_markdown,
+        review_notes,
     };
 
     /// A comment as the prompt writes it, with what the caller names.
@@ -744,6 +753,62 @@ mod review_note_tests {
         );
         assert!(!review_notes(&dir, &sha)[0].resolved);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn hermes_post_signs_and_sends_the_event() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let served = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut buf = [0u8; 4096];
+            let read = stream.read(&mut buf).expect("read");
+            let request = String::from_utf8_lossy(&buf[..read]).into_owned();
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                .expect("write");
+            request
+        });
+        let body = serde_json::json!({
+            "event_type": "review_start",
+            "repo": "demo/demo",
+            "branch": "feature-shout",
+            "tip": "abc123",
+            "count": 4,
+            "open": 2,
+        })
+        .to_string();
+        hermes_post(
+            &format!("http://127.0.0.1:{port}/webhooks/test"),
+            "test-secret",
+            body,
+        )
+        .expect("post");
+        let request = served.join().expect("serve");
+        let (head, payload) = request.split_once("\r\n\r\n").expect("split");
+        assert!(head.contains("POST /webhooks/test"));
+        assert!(
+            head.contains("x-hub-signature-256: sha256=")
+                || head.contains("X-Hub-Signature-256: sha256=")
+        );
+        let sent: serde_json::Value = serde_json::from_str(payload.trim()).expect("json");
+        assert_eq!(sent["event_type"], "review_start");
+        assert_eq!(sent["repo"], "demo/demo");
+        // The signature matches what a gateway computing HMAC over the body expects.
+        use hmac::Mac;
+        let mut mac = hmac::Hmac::<Sha256>::new_from_slice(b"test-secret").expect("mac");
+        mac.update(payload.trim().as_bytes());
+        let want: String = (mac.finalize().into_bytes().iter())
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        let sig_line = head
+            .lines()
+            .find(|line| line.to_ascii_lowercase().contains("x-hub-signature-256"))
+            .expect("signature header");
+        let got = sig_line.split("sha256=").nth(1).expect("hex").trim();
+        assert_eq!(got, want, "the gateway must accept this signature");
     }
 
     #[test]
