@@ -1660,9 +1660,99 @@ impl Detail {
             true => self.owned_changes(self.picked_changes(), cx),
             false => self.diff_changes(self.current_file()?, None, cx),
         };
-        let at = At::File(path, None);
+        let at = At::File(path.clone(), None);
         let in_list = self.files_focus.is_focused(window);
-        Some(self.changes_items(payload, at, None, in_list, cx))
+        let mut items = self.changes_items(payload, at, None, in_list, cx);
+        // A review comment on this file, pinned as a note where agents read it.
+        if let Some(key) = self.diff.as_ref().map(|diff| diff.key.clone()) {
+            let (detail, file) = (cx.entity().downgrade(), path);
+            items.push(MenuItem::new("Add comment", move |_, window, cx| {
+                (detail.update(cx, |detail, cx| {
+                    detail.comment_on_file(&key.project, file.clone(), window, cx)
+                }))
+                .ok();
+            }));
+        }
+        Some(items)
+    }
+
+    /// Ask what should change about `file`, pinned as a note where agents read it: the
+    /// selected branch's tip, else the merge under review, else where git's checkout is.
+    fn comment_on_file(
+        &mut self,
+        project: &ProjectId,
+        file: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(path) = self.store.read(cx).path(project) else {
+            return;
+        };
+        let sha = self
+            .branches_for(project)
+            .and_then(|branches| branches.selected_branch())
+            .map(|branch| branch.tip.0.to_string())
+            .or_else(|| {
+                backend::merge_head_branch(&path)
+                    .ok()
+                    .flatten()
+                    .and_then(|name| backend::branch_tip(&path, &name))
+            })
+            .or_else(|| backend::head_commit(&path));
+        let Some(sha) = sha else {
+            return;
+        };
+        let input =
+            cx.new(|cx| crate::ui::text_input::TextInput::new("What should change?", false, cx));
+        let title = format!("Comment on {file}");
+        let (project, file) = (project.clone(), file);
+        self.app.update_later(window, cx, move |app, window, cx| {
+            let place = app
+                .store
+                .read(cx)
+                .place(&crate::state::Selection::Project(project.clone()));
+            app.open_prompt(
+                Some(place),
+                &title,
+                Some(crate::ui::keys_text(
+                    "Pinned as a git note on the commit under review, where agents read it. ↩ saves it.",
+                )),
+                "Comment",
+                input,
+                None,
+                None,
+                window,
+                cx,
+                move |app, text, _, cx| {
+                    let text = text.trim().to_owned();
+                    if text.is_empty() {
+                        return;
+                    }
+                    let comment = backend::ReviewComment {
+                        file: file.clone(),
+                        text,
+                        author: "Jean".to_owned(),
+                        at: crate::ui::now(),
+                    };
+                    let file = file.clone();
+                    app.store.update(cx, |store, cx| {
+                        store.apply(
+                            &project,
+                            "Comment",
+                            Overlay::default(),
+                            backend::AddReviewComment {
+                                sha: sha.clone(),
+                                comment,
+                            },
+                            move |store, _done, cx| {
+                                store.snack(format!("Comment pinned on {file}"), cx);
+                            },
+                            cx,
+                        );
+                    });
+                },
+            );
+        });
     }
 
     /// The path of the file under the cursor while the file list or the diff has the keys,

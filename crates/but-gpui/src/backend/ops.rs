@@ -1653,6 +1653,28 @@ impl Intent for MergeBranchIntoHead {
     }
 }
 
+/// Pin a review comment to `sha`'s note on `refs/notes/but-review`, where agents read it.
+#[derive(Clone)]
+pub struct AddReviewComment {
+    pub sha: String,
+    pub comment: super::ReviewComment,
+}
+
+impl Intent for AddReviewComment {
+    type Done = ();
+
+    fn apply(self, run: &mut Run) -> Result<()> {
+        run.locked(|ctx, _perm| {
+            let repo = ctx.repo.get()?;
+            let path = repo
+                .workdir()
+                .map(Path::to_owned)
+                .unwrap_or_else(|| repo.path().to_owned());
+            super::add_review_note(&path, &self.sha, self.comment)
+        })
+    }
+}
+
 /// Add the `changes` of `checkout` to `into`, keeping its message. With `run_hooks`, in the
 /// main checkout only, pre-commit runs first and can refuse, outside GitButler's lock as for
 /// [`CommitChanges`], and post-commit runs after, as the desktop app does.

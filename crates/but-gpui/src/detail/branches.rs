@@ -95,7 +95,7 @@ impl Branches {
         self.list.iter().find(|b| b.ref_name == *ref_name)
     }
 
-    fn selected_branch(&self) -> Option<&OtherBranch> {
+    pub(in crate::detail) fn selected_branch(&self) -> Option<&OtherBranch> {
         self.branch(self.selected.as_ref()?)
     }
 
@@ -372,7 +372,7 @@ impl Detail {
         )
     }
 
-    fn branches_for(&self, project: &ProjectId) -> Option<&Branches> {
+    pub(in crate::detail) fn branches_for(&self, project: &ProjectId) -> Option<&Branches> {
         self.branches.get(project).filter(|b| b.failed.is_none())
     }
 

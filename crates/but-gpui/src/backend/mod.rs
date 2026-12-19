@@ -397,6 +397,136 @@ mod github_repo_tests {
     }
 }
 
+/// One review comment, pinned by a note to the commit the diff is of. Agents read these
+/// from the repo with plain `git notes`, so what's said here is said to them too.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ReviewComment {
+    /// The file the comment is on, as git's paths write it.
+    pub file: String,
+    /// What the comment says.
+    pub text: String,
+    /// Who said it: "Jean (via Hermes)" when it came through the chat.
+    pub author: String,
+    /// Seconds since the epoch.
+    pub at: i64,
+}
+
+/// The ref the review comments live on: the UI and everything outside it read the same one.
+pub const REVIEW_NOTES_REF: &str = "refs/notes/but-review";
+
+/// The review comments pinned to `sha`, as its note's JSON; none where there's no note.
+pub fn review_notes(path: &Path, sha: &str) -> Vec<ReviewComment> {
+    let Some(repo) = git2::Repository::open(path).ok() else {
+        return Vec::new();
+    };
+    let Ok(oid) = git2::Oid::from_str(sha) else {
+        return Vec::new();
+    };
+    let Ok(note) = repo.find_note(Some(REVIEW_NOTES_REF), oid) else {
+        return Vec::new();
+    };
+    let Ok(text) = note.message() else {
+        return Vec::new();
+    };
+    serde_json::from_str(text).unwrap_or_default()
+}
+
+/// Pin `comment` to `sha`'s note, keeping what's there: read, append, rewrite. Nothing in
+/// the branch's history moves — notes are commits of their own ref.
+pub fn add_review_note(path: &Path, sha: &str, comment: ReviewComment) -> Result<()> {
+    let repo = git2::Repository::open(path)?;
+    let oid = git2::Oid::from_str(sha).context("The comment's anchor isn't a commit id")?;
+    let mut list: Vec<ReviewComment> = review_notes(path, sha);
+    list.push(comment);
+    let sig = git2::Signature::now("GitButler", "gitbutler@gitbutler.com")?;
+    repo.note(
+        &sig,
+        &sig,
+        Some(REVIEW_NOTES_REF),
+        oid,
+        &serde_json::to_string(&list)?,
+        true,
+    )?;
+    Ok(())
+}
+
+/// The commit `branch` names, as the sha a note pins to.
+pub fn branch_tip(path: &Path, branch: &FullName) -> Option<String> {
+    let repo = git2::Repository::open(path).ok()?;
+    let name = branch.as_bstr().to_str().ok()?;
+    let reference = repo.find_reference(name).ok()?;
+    Some(reference.peel_to_commit().ok()?.id().to_string())
+}
+
+/// Where git's own checkout is, as the sha to pin to when no branch is selected.
+pub fn head_commit(path: &Path) -> Option<String> {
+    let repo = git2::Repository::open(path).ok()?;
+    Some(repo.head().ok()?.peel_to_commit().ok()?.id().to_string())
+}
+
+#[cfg(test)]
+mod review_note_tests {
+    use super::{ReviewComment, add_review_note, review_notes};
+
+    /// A scratch repo for the notes to live in, as std temp dirs are good enough for.
+    fn scratch_repo(tag: &str) -> (std::path::PathBuf, String) {
+        let dir = std::env::temp_dir().join(format!("but-review-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let repo = git2::Repository::init(&dir).unwrap();
+        let sig = git2::Signature::now("t", "t@t").unwrap();
+        let tree_id = repo.index().unwrap().write_tree().unwrap();
+        let tree = repo.find_tree(tree_id).unwrap();
+        let parent = repo
+            .commit(Some("HEAD"), &sig, &sig, "root", &tree, &[])
+            .unwrap();
+        (dir, parent.to_string())
+    }
+
+    #[test]
+    fn pins_and_keeps_comments() {
+        let (dir, sha) = scratch_repo("pins");
+        assert!(review_notes(&dir, &sha).is_empty());
+        add_review_note(
+            &dir,
+            &sha,
+            ReviewComment {
+                file: "app.py".into(),
+                text: "use the helper".into(),
+                author: "Jean (via Hermes)".into(),
+                at: 1_000,
+            },
+        )
+        .unwrap();
+        add_review_note(
+            &dir,
+            &sha,
+            ReviewComment {
+                file: "app.py".into(),
+                text: "and a test".into(),
+                author: "Jean".into(),
+                at: 2_000,
+            },
+        )
+        .unwrap();
+        let notes = review_notes(&dir, &sha);
+        assert_eq!(notes.len(), 2);
+        assert_eq!(notes[0].text, "use the helper");
+        assert_eq!(notes[1].author, "Jean");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn nothing_where_there_is_no_note() {
+        let (dir, sha) = scratch_repo("empty");
+        assert!(review_notes(&dir, &sha).is_empty());
+        // An id nothing is pinned to, and not a commit id at all.
+        assert!(review_notes(&dir, "0000000000000000000000000000000000000000").is_empty());
+        assert!(review_notes(&dir, "not-a-sha").is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 /// How merging `branch` into what's checked out went.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum MergeOutcome {
