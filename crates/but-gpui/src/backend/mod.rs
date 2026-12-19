@@ -417,7 +417,13 @@ fn hermes_webhook_secret() -> Result<String> {
 /// Tell Hermes that `branch` at `tip` has `count` pinned review comments waiting, so the
 /// agent's pass starts without Jean having to say so anywhere else. Signed the way the
 /// gateway's webhook adapter checks: HMAC-SHA256 over the raw body, `sha256=` prefixed.
-pub fn hermes_submit(path: &Path, branch: &str, tip: &str, count: usize) -> Result<()> {
+pub fn hermes_submit(
+    path: &Path,
+    branch: &str,
+    tip: &str,
+    count: usize,
+    open: usize,
+) -> Result<()> {
     let repo = git2::Repository::open(path)?;
     let url = repo
         .find_remote("origin")
@@ -430,6 +436,7 @@ pub fn hermes_submit(path: &Path, branch: &str, tip: &str, count: usize) -> Resu
         "branch": branch,
         "tip": tip,
         "count": count,
+        "open": open,
     })
     .to_string();
     let mut mac = hmac::Hmac::<Sha256>::new_from_slice(hermes_webhook_secret()?.as_bytes())?;
@@ -495,10 +502,44 @@ pub struct ReviewComment {
     pub author: String,
     /// Seconds since the epoch.
     pub at: i64,
+    /// Where in the file: the first line the comment speaks of, on the new side, the old
+    /// side's number for a hunk that only removes. None pins the file whole.
+    #[serde(default)]
+    pub line: Option<u32>,
+    /// The last line of the range, the same line when it's one line, matching `line`'s side.
+    #[serde(default)]
+    pub end: Option<u32>,
+    /// The hunk of the file's diff the comment is on, counted from its first.
+    #[serde(default)]
+    pub hunk: Option<u32>,
+    /// Whether the comment's been dealt with, as the review marks it.
+    #[serde(default)]
+    pub resolved: bool,
+    /// The comment this answers, by its place in the note, when it's a reply.
+    #[serde(default)]
+    pub reply_to: Option<usize>,
 }
 
 /// The ref the review comments live on: the UI and everything outside it read the same one.
 pub const REVIEW_NOTES_REF: &str = "refs/notes/but-review";
+
+impl ReviewComment {
+    /// A comment that speaks of its file whole: the anchors stay unset, as only a hunk's
+    /// comment names lines.
+    pub fn bare(file: &str, text: &str, author: &str, at: i64) -> Self {
+        Self {
+            file: file.to_owned(),
+            text: text.to_owned(),
+            author: author.to_owned(),
+            at,
+            line: None,
+            end: None,
+            hunk: None,
+            resolved: false,
+            reply_to: None,
+        }
+    }
+}
 
 /// The review comments pinned to `sha`, as its note's JSON; none where there's no note.
 pub fn review_notes(path: &Path, sha: &str) -> Vec<ReviewComment> {
@@ -520,20 +561,75 @@ pub fn review_notes(path: &Path, sha: &str) -> Vec<ReviewComment> {
 /// Pin `comment` to `sha`'s note, keeping what's there: read, append, rewrite. Nothing in
 /// the branch's history moves — notes are commits of their own ref.
 pub fn add_review_note(path: &Path, sha: &str, comment: ReviewComment) -> Result<()> {
-    let repo = git2::Repository::open(path)?;
+    let mut repo = git2::Repository::open(path)?;
     let oid = git2::Oid::from_str(sha).context("The comment's anchor isn't a commit id")?;
     let mut list: Vec<ReviewComment> = review_notes(path, sha);
     list.push(comment);
+    write_note(&mut repo, oid, &list)
+}
+
+/// Rewrite `sha`'s note with `comments`, as every change to the note goes through.
+fn write_note(
+    repo: &mut git2::Repository,
+    oid: git2::Oid,
+    comments: &[ReviewComment],
+) -> Result<()> {
     let sig = git2::Signature::now("GitButler", "gitbutler@gitbutler.com")?;
     repo.note(
         &sig,
         &sig,
         Some(REVIEW_NOTES_REF),
         oid,
-        &serde_json::to_string(&list)?,
+        &serde_json::to_string(comments)?,
         true,
     )?;
     Ok(())
+}
+
+/// The review as markdown, for pasting it anywhere: checkboxes say what's dealt with, a
+/// range says where, and a reply sits under what it answers, indented.
+pub fn review_markdown(comments: &[ReviewComment]) -> String {
+    let mut lines = Vec::new();
+    for (at, comment) in comments.iter().enumerate() {
+        if comment.reply_to.is_some() {
+            continue;
+        }
+        let where_ = match (comment.line, comment.end) {
+            (Some(line), Some(end)) if end > line => format!(":{line}-{end}"),
+            (Some(line), _) => format!(":{line}"),
+            _ => String::new(),
+        };
+        let mark = if comment.resolved { "x" } else { " " };
+        lines.push(format!(
+            "- [{}] `{}{}` {} — {}",
+            mark, comment.file, where_, comment.text, comment.author
+        ));
+        for reply in comments.iter() {
+            if reply.reply_to == Some(at) {
+                lines.push(format!("  - {} — {}", reply.text, reply.author));
+            }
+        }
+    }
+    lines.join("\n")
+}
+
+/// Mark the comments on `file` resolved or not, as `resolve` says, rewriting the note in
+/// place. Says how many it touched, none when the file has no comments.
+pub fn resolve_review_notes(path: &Path, sha: &str, file: &str, resolve: bool) -> Result<usize> {
+    let mut repo = git2::Repository::open(path)?;
+    let oid = git2::Oid::from_str(sha)?;
+    let mut comments = review_notes(path, sha);
+    let mut touched = 0;
+    for comment in &mut comments {
+        if comment.file == file && comment.resolved != resolve {
+            comment.resolved = resolve;
+            touched += 1;
+        }
+    }
+    if touched > 0 {
+        write_note(&mut repo, oid, &comments)?;
+    }
+    Ok(touched)
 }
 
 /// The commit `branch` names, as the sha a note pins to.
@@ -552,12 +648,19 @@ pub fn head_commit(path: &Path) -> Option<String> {
 
 #[cfg(test)]
 mod review_note_tests {
-    use super::{ReviewComment, add_review_note, review_notes};
+    use super::{
+        ReviewComment, add_review_note, resolve_review_notes, review_markdown, review_notes,
+    };
+
+    /// A comment as the prompt writes it, with what the caller names.
+    fn said(file: &str, text: &str, at: i64) -> ReviewComment {
+        ReviewComment::bare(file, text, "Jean", at)
+    }
 
     /// A scratch repo for the notes to live in, as std temp dirs are good enough for.
     fn scratch_repo(tag: &str) -> (std::path::PathBuf, String) {
         let dir = std::env::temp_dir().join(format!("but-review-{}-{tag}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::remove_dir_all(&dir).ok();
         std::fs::create_dir_all(&dir).unwrap();
         let repo = git2::Repository::init(&dir).unwrap();
         let sig = git2::Signature::now("t", "t@t").unwrap();
@@ -573,33 +676,13 @@ mod review_note_tests {
     fn pins_and_keeps_comments() {
         let (dir, sha) = scratch_repo("pins");
         assert!(review_notes(&dir, &sha).is_empty());
-        add_review_note(
-            &dir,
-            &sha,
-            ReviewComment {
-                file: "app.py".into(),
-                text: "use the helper".into(),
-                author: "Jean (via Hermes)".into(),
-                at: 1_000,
-            },
-        )
-        .unwrap();
-        add_review_note(
-            &dir,
-            &sha,
-            ReviewComment {
-                file: "app.py".into(),
-                text: "and a test".into(),
-                author: "Jean".into(),
-                at: 2_000,
-            },
-        )
-        .unwrap();
+        add_review_note(&dir, &sha, said("app.py", "use the helper", 1_000)).unwrap();
+        add_review_note(&dir, &sha, said("app.py", "and a test", 2_000)).unwrap();
         let notes = review_notes(&dir, &sha);
         assert_eq!(notes.len(), 2);
         assert_eq!(notes[0].text, "use the helper");
         assert_eq!(notes[1].author, "Jean");
-        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
@@ -609,7 +692,49 @@ mod review_note_tests {
         // An id nothing is pinned to, and not a commit id at all.
         assert!(review_notes(&dir, "0000000000000000000000000000000000000000").is_empty());
         assert!(review_notes(&dir, "not-a-sha").is_empty());
-        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn resolves_one_files_comments_and_reopens_them() {
+        let (dir, sha) = scratch_repo("resolve");
+        let mut wide = said("app.py", "use the helper", 1_000);
+        wide.line = Some(12);
+        wide.end = Some(15);
+        wide.hunk = Some(1);
+        add_review_note(&dir, &sha, wide).unwrap();
+        add_review_note(&dir, &sha, said("lib.rs", "name it shorter", 2_000)).unwrap();
+        assert_eq!(resolve_review_notes(&dir, &sha, "app.py", true).unwrap(), 1);
+        let notes = review_notes(&dir, &sha);
+        assert!(notes[0].resolved);
+        assert!(!notes[1].resolved);
+        // Resolving again touches nothing, reopening flips it back.
+        assert_eq!(resolve_review_notes(&dir, &sha, "app.py", true).unwrap(), 0);
+        assert_eq!(
+            resolve_review_notes(&dir, &sha, "app.py", false).unwrap(),
+            1
+        );
+        assert!(!review_notes(&dir, &sha)[0].resolved);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn markdown_shows_ranges_resolved_and_replies() {
+        let mut wide = said("app.py", "use the helper", 1_000);
+        wide.line = Some(12);
+        wide.end = Some(15);
+        let mut reply = said("app.py", "it is the helper", 2_000);
+        reply.reply_to = Some(0);
+        let mut done = said("lib.rs", "name it shorter", 3_000);
+        done.resolved = true;
+        let markdown = review_markdown(&[wide, reply, done]);
+        assert_eq!(
+            markdown,
+            "- [ ] `app.py:12-15` use the helper — Jean\n  - it is the helper — Jean\n- [x] `lib.rs` name it shorter — Jean"
+        );
+        // A file-whole comment carries no range.
+        let markdown = review_markdown(&[said("app.py", "the width feels off", 4_000)]);
+        assert_eq!(markdown, "- [ ] `app.py` the width feels off — Jean");
     }
 }
 

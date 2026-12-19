@@ -4,11 +4,12 @@
 use gpui::{Action, App, Window};
 
 use crate::app::{
-    ActualSize, AddComment, AddProject, AppView, ChangeTheme, CheckForUpdates, CopySelection,
-    Fetch, FocusChanges, FocusDiff, FocusNavigator, FocusTerminals, NewBranch, NewBranchOnTop,
-    OpenPullRequest, Pull, Push, Quit, Redo, StartAmend, StartCommit, ToggleDetail, ToggleFileTree,
-    ToggleFullScreen, ToggleNavigator, ToggleNavigatorPlace, ToggleTerminalOverview, Undo,
-    UpdateFromTarget, UpdateWorkspace, UpdateWorktrees, ZoomIn, ZoomOut,
+    ActualSize, AddComment, AddProject, AppView, ChangeTheme, CheckForUpdates, CopyReview,
+    CopySelection, Fetch, FocusChanges, FocusDiff, FocusNavigator, FocusTerminals, NewBranch,
+    NewBranchOnTop, OpenPullRequest, Pull, Push, Quit, Redo, ReplyToComment, ResolveComments,
+    StartAmend, StartCommit, ToggleDetail, ToggleFileTree, ToggleFullScreen, ToggleNavigator,
+    ToggleNavigatorPlace, ToggleTerminalOverview, Undo, UpdateFromTarget, UpdateWorkspace,
+    UpdateWorktrees, ZoomIn, ZoomOut,
 };
 use crate::backend::{FullName, Workspace};
 use crate::detail::{FoldFile, NextFile, NextHunk, PreviousFile, PreviousHunk, UnfoldFile};
@@ -169,6 +170,9 @@ commands! {
     Push => "Push" risky { phrase: push_phrase, listed: pushable },
     OpenPullRequest => "Open branch on GitHub" { listed: opens_on_github },
     AddComment => "Add comment" { listed: commentable },
+    ResolveComments => "Resolve comments" { listed: resolvable },
+    ReplyToComment => "Reply to comment" { listed: resolvable },
+    CopyReview => "Copy review as markdown" { listed: reviewable },
     Fetch => "Fetch",
     Pull => "Pull",
     UpdateFromTarget => "Update workspace and worktrees" { listed: target_moved },
@@ -526,6 +530,16 @@ fn has_pull_request(app: &AppView, cx: &App) -> bool {
 /// A file under the cursor to hang a comment on.
 fn commentable(app: &AppView, cx: &App) -> bool {
     app.detail.read(cx).commentable(cx)
+}
+
+/// Comments pinned on the file under the cursor, to resolve or answer.
+fn resolvable(app: &AppView, cx: &App) -> bool {
+    app.detail.read(cx).resolvable(cx)
+}
+
+/// A review pinned on the tip, worth copying as markdown.
+fn reviewable(app: &AppView, cx: &App) -> bool {
+    app.reviewable(cx)
 }
 
 /// A pull request to open, or a branch GitHub shows as one through its compare view.

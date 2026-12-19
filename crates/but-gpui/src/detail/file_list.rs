@@ -680,7 +680,12 @@ impl Detail {
     /// A card for a comment pinned to a file, in the list under the file's row: who said
     /// what, in the app's own tone.
     fn comment_card(comment: &backend::ReviewComment, theme: &Theme) -> AnyElement {
-        div()
+        let where_ = match (comment.line, comment.end) {
+            (Some(line), Some(end)) if end > line => format!(" · lines {line}-{end}"),
+            (Some(line), _) => format!(" · line {line}"),
+            _ => String::new(),
+        };
+        let mut card = div()
             .px_2()
             .py_1()
             .ml_2()
@@ -688,20 +693,42 @@ impl Detail {
             .bg(theme.border_subtle)
             .flex()
             .flex_col()
-            .gap_0p5()
+            .gap_0p5();
+        if comment.reply_to.is_some() {
+            card = card.ml_6();
+        }
+        let mark = if comment.resolved {
+            format!("✓ {} · done", comment.author.clone())
+        } else if comment.reply_to.is_some() {
+            format!("↩ {}", comment.author.clone())
+        } else {
+            comment.author.clone()
+        };
+        card = card
             .child(
                 div()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child(comment.author.clone()),
+                    .child(mark),
             )
             .child(
                 div()
                     .text_sm()
-                    .text_color(theme.foreground)
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .when(comment.resolved, |card| {
+                        card.text_color(theme.muted_foreground)
+                    })
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(comment.file.clone() + &where_),
+                    )
                     .child(comment.text.clone()),
-            )
-            .into_any_element()
+            );
+        card.into_any_element()
     }
 
     /// The paths of the files of `source` being dragged, whole: some of a file leaves the rest
@@ -1709,7 +1736,7 @@ impl Detail {
             let (detail, file) = (cx.entity().downgrade(), path);
             items.push(MenuItem::new("Add comment", move |_, window, cx| {
                 (detail.update(cx, |detail, cx| {
-                    detail.comment_on_file(&key.project, file.clone(), window, cx)
+                    detail.comment_on_file(&key.project, file.clone(), None, None, window, cx)
                 }))
                 .ok();
             }));
@@ -1739,6 +1766,13 @@ impl Detail {
         Some((path, sha?))
     }
 
+    /// The review's anchor for the app: the repo's path and the sha notes pin to, of the
+    /// diff shown, when there is one.
+    pub(crate) fn comment_anchor_pub(&self, cx: &App) -> Option<(std::path::PathBuf, String)> {
+        let project = self.diff.as_ref()?.key.project.clone();
+        self.comment_anchor(&project, cx)
+    }
+
     /// Read back the comments pinned to the shown branch's tip, for the file list's cards.
     pub(crate) fn load_comments(&mut self, project: &ProjectId, cx: &mut Context<Self>) {
         self.comments.clear();
@@ -1749,7 +1783,8 @@ impl Detail {
         cx.notify();
     }
 
-    /// Comment on the file under the cursor, as `c` asks for.
+    /// Comment on the file under the cursor, as `c` asks for: on the hunk the cursor is
+    /// in, with its lines, when the diff has it, else on the file whole.
     pub(crate) fn comment_on_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(path) = self.shown_cursor_path(cx) else {
             return;
@@ -1757,7 +1792,87 @@ impl Detail {
         let Some(key) = self.diff.as_ref().map(|diff| diff.key.clone()) else {
             return;
         };
-        self.comment_on_file(&key.project, path, window, cx);
+        let anchor = self.cursor_anchor();
+        self.comment_on_file(&key.project, path, anchor, None, window, cx);
+    }
+
+    /// Where the comment pins in the cursor's file: the hunk it's in and the lines it
+    /// changes, or none on the file's header, where the file whole is what's spoken of.
+    fn cursor_anchor(&self) -> Option<(u32, u32, u32)> {
+        let hunk = match self.cursor.at {
+            Stop::Hunk(hunk) | Stop::Gap(hunk) => hunk,
+            _ => return None,
+        };
+        let file = self.diff.as_ref()?.files.get(self.cursor.file)?;
+        let crate::backend::model::DiffBody::Hunks { hunks, .. } = &file.body else {
+            return None;
+        };
+        let key = &hunks.get(hunk)?.key.0;
+        if key.new_lines > 0 {
+            Some((
+                hunk as u32,
+                key.new_start,
+                key.new_start + key.new_lines - 1,
+            ))
+        } else {
+            Some((
+                hunk as u32,
+                key.old_start,
+                key.old_start + key.old_lines - 1,
+            ))
+        }
+    }
+
+    /// Whether the file under the cursor has comments to resolve or reopen, as `v` asks.
+    pub(crate) fn resolvable(&self, cx: &App) -> bool {
+        self.shown_cursor_path(cx)
+            .is_some_and(|path| self.comments.iter().any(|comment| comment.file == path))
+    }
+
+    /// Resolve or reopen every comment on the file under the cursor: open ones become
+    /// done, done ones open.
+    pub(crate) fn resolve_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = self.shown_cursor_path(cx) else {
+            return;
+        };
+        let Some(key) = self.diff.as_ref().map(|diff| diff.key.clone()) else {
+            return;
+        };
+        let Some((anchor, sha)) = self.comment_anchor(&key.project, cx) else {
+            return;
+        };
+        let resolve = self
+            .comments
+            .iter()
+            .any(|comment| comment.file == path && !comment.resolved);
+        let said = match backend::resolve_review_notes(&anchor, &sha, &path, resolve) {
+            Ok(0) => return,
+            Ok(n) if resolve => format!("{n} comment{} done", if n == 1 { "" } else { "s" }),
+            Ok(n) => format!("{n} comment{} reopened", if n == 1 { "" } else { "s" }),
+            Err(err) => format!("Couldn't mark it: {err}"),
+        };
+        self.load_comments(&key.project, cx);
+        self.app.update_later(window, cx, move |app, _, cx| {
+            app.store.update(cx, |store, cx| store.snack(said, cx));
+        });
+    }
+
+    /// Reply to the newest comment on the file under the cursor, as `r` asks.
+    pub(crate) fn reply_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = self.shown_cursor_path(cx) else {
+            return;
+        };
+        let Some(key) = self.diff.as_ref().map(|diff| diff.key.clone()) else {
+            return;
+        };
+        let Some(reply_to) = self
+            .comments
+            .iter()
+            .rposition(|comment| comment.file == path && comment.reply_to.is_none())
+        else {
+            return;
+        };
+        self.comment_on_file(&key.project, path, None, Some(reply_to), window, cx);
     }
 
     /// Whether there's a file under the cursor to hang a comment on.
@@ -1771,6 +1886,8 @@ impl Detail {
         &mut self,
         project: &ProjectId,
         file: String,
+        anchor: Option<(u32, u32, u32)>,
+        reply_to: Option<usize>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1779,7 +1896,16 @@ impl Detail {
         };
         let input =
             cx.new(|cx| crate::ui::text_input::TextInput::new("What should change?", false, cx));
-        let title = format!("Comment on {file}");
+        let where_ = match anchor {
+            Some((_, line, end)) if end > line => format!(" · lines {line}-{end}"),
+            Some((_, line, _)) => format!(" · line {line}"),
+            None => String::new(),
+        };
+        let title = if reply_to.is_some() {
+            format!("Reply on {file}{where_}")
+        } else {
+            format!("Comment on {file}{where_}")
+        };
         let (project, file) = (project.clone(), file);
         self.app.update_later(window, cx, move |app, window, cx| {
             let place = app
@@ -1803,12 +1929,16 @@ impl Detail {
                     if text.is_empty() {
                         return;
                     }
-                    let comment = backend::ReviewComment {
-                        file: file.clone(),
-                        text,
-                        author: "Jean".to_owned(),
-                        at: crate::ui::now(),
-                    };
+                    let mut comment = backend::ReviewComment::bare(
+                        &file,
+                        &text,
+                        "Jean",
+                        crate::ui::now(),
+                    );
+                    comment.line = anchor.map(|(_, line, _)| line);
+                    comment.end = anchor.map(|(_, _, end)| end);
+                    comment.hunk = anchor.map(|(hunk, _, _)| hunk);
+                    comment.reply_to = reply_to;
                     let file = file.clone();
                     app.store.update(cx, |store, cx| {
                         store.apply(

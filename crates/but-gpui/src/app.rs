@@ -134,7 +134,10 @@ actions!(
     ]
 );
 actions!(pr, [OpenPullRequest]);
-actions!(review, [AddComment]);
+actions!(
+    review,
+    [AddComment, ResolveComments, ReplyToComment, CopyReview]
+);
 actions!(
     tiling,
     [
@@ -2266,6 +2269,43 @@ impl AppView {
     fn add_comment(&mut self, _: &AddComment, window: &mut Window, cx: &mut Context<Self>) {
         let detail = self.detail.clone();
         detail.update(cx, |detail, cx| detail.comment_on_current(window, cx));
+    }
+
+    fn resolve_comments(
+        &mut self,
+        _: &ResolveComments,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let detail = self.detail.clone();
+        detail.update(cx, |detail, cx| detail.resolve_current(window, cx));
+    }
+
+    fn reply_to_comment(
+        &mut self,
+        _: &ReplyToComment,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let detail = self.detail.clone();
+        detail.update(cx, |detail, cx| detail.reply_current(window, cx));
+    }
+
+    /// Whether a review is pinned on the shown branch's tip, worth copying as markdown.
+    pub(crate) fn reviewable(&self, cx: &App) -> bool {
+        self.detail
+            .read(cx)
+            .comment_anchor_pub(cx)
+            .is_some_and(|(path, sha)| !backend::review_notes(&path, &sha).is_empty())
+    }
+
+    /// Copy the pinned review as markdown, checkboxes first, saying so.
+    fn copy_review(&mut self, _: &CopyReview, _: &mut Window, cx: &mut Context<Self>) {
+        let Some((path, sha)) = self.detail.read(cx).comment_anchor_pub(cx) else {
+            return;
+        };
+        let markdown = crate::backend::review_markdown(&backend::review_notes(&path, &sha));
+        crate::clipboard::copy_saying(&self.store, markdown, "Copied the review as markdown", cx);
     }
 
     fn open_pull_request(
@@ -5875,6 +5915,9 @@ impl Render for AppView {
             .on_action(cx.listener(Self::copy_selection))
             .on_action(cx.listener(Self::open_pull_request))
             .on_action(cx.listener(Self::add_comment))
+            .on_action(cx.listener(Self::resolve_comments))
+            .on_action(cx.listener(Self::reply_to_comment))
+            .on_action(cx.listener(Self::copy_review))
             .on_action(cx.listener(|this, _: &ToggleRead, _, cx| {
                 if let Some(selection) = this.selection(cx) {
                     (this.store).update(cx, |store, cx| store.toggle_read(&selection, cx))

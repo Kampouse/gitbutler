@@ -1040,19 +1040,21 @@ impl Detail {
         );
     }
 
-    /// The tip of `ref_name` and how many review comments are pinned to it, as the menu
-    /// names both. `None` where the repo is unknown, and for a tip nothing is pinned to.
+    /// The tip of `ref_name`, how many review comments are pinned to it, and how many of
+    /// them are still open, as the menu names. `None` where the repo is unknown, and for
+    /// a tip nothing is pinned to, and when everything pinned is done.
     fn review_at_tip(
         &self,
         project: &ProjectId,
         ref_name: &FullName,
         cx: &Context<Self>,
-    ) -> Option<(String, usize)> {
+    ) -> Option<(String, usize, usize)> {
         let branch = self.listed_branch(project, ref_name)?;
         let path = self.store.read(cx).path(project)?;
         let tip = branch.tip.0.to_string();
-        let count = backend::review_notes(&path, &tip).len();
-        (count > 0).then_some((tip, count))
+        let notes = backend::review_notes(&path, &tip);
+        let open = notes.iter().filter(|note| !note.resolved).count();
+        (!notes.is_empty() && open > 0).then_some((tip, notes.len(), open))
     }
 
     /// Hand the pinned review to Hermes, which starts the pass and reports to Jean's chat.
@@ -1068,11 +1070,16 @@ impl Detail {
             return;
         };
         let branch = ref_name.to_string();
-        let count = backend::review_notes(&path, &tip).len();
+        let notes = backend::review_notes(&path, &tip);
+        let (count, open) = (
+            notes.len(),
+            notes.iter().filter(|note| !note.resolved).count(),
+        );
         let sent_note = format!("Review of {ref_name} sent to Hermes");
         let _hermes = cx.spawn(async move |this, cx| {
             let sent =
-                backend::run(move || backend::hermes_submit(&path, &branch, &tip, count)).await;
+                backend::run(move || backend::hermes_submit(&path, &branch, &tip, count, open))
+                    .await;
             this.update(cx, |this, cx| {
                 let note = match sent {
                     Ok(()) => sent_note,
@@ -1126,12 +1133,12 @@ impl Detail {
         });
         // The review comments pinned to this branch go to Hermes with one poke, which
         // starts the pass where Jean's chat is, no relaying by hand.
-        if local && let Some((tip, count)) = self.review_at_tip(project, ref_name, cx) {
+        if local && let Some((tip, _count, open)) = self.review_at_tip(project, ref_name, cx) {
             let (detail, project, ref_name) =
                 (cx.entity().downgrade(), project.clone(), ref_name.clone());
             items.push(
                 MenuItem::new(
-                    format!("Submit review to Hermes ({count})"),
+                    format!("Submit review to Hermes ({open} open)"),
                     move |_, window, cx| {
                         (detail.update(cx, |detail, cx| {
                             detail.submit_review(&project, &ref_name, tip.clone(), window, cx)
@@ -1141,6 +1148,32 @@ impl Detail {
                 )
                 .separated(),
             );
+        }
+        // The review as markdown, for pasting it wherever people and agents read, with
+        // the checkboxes saying what's done.
+        if local {
+            let branch = self.listed_branch(project, ref_name);
+            let path = self.store.read(cx).path(project);
+            if let (Some(branch), Some(path)) = (branch, path) {
+                let tip = branch.tip.0.to_string();
+                if !backend::review_notes(&path, &tip).is_empty() {
+                    let store = self.store.clone();
+                    items.push(
+                        MenuItem::new("Copy review as markdown", move |_, _, cx| {
+                            let markdown = crate::backend::review_markdown(&backend::review_notes(
+                                &path, &tip,
+                            ));
+                            crate::clipboard::copy_saying(
+                                &store,
+                                markdown,
+                                "Copied the review as markdown",
+                                cx,
+                            );
+                        })
+                        .separated(),
+                    );
+                }
+            }
         }
         let head = head.filter(|(head_ref, _)| head_ref.as_ref() != Some(ref_name));
         if local && let Some((_, head_name)) = head {
