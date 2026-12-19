@@ -480,6 +480,8 @@ impl Detail {
     /// Load `project`'s open branches' commits that aren't loaded for them as they are now. A
     /// selected commit its branch no longer has is let go.
     fn load_open_commits(&mut self, project: &ProjectId, cx: &mut Context<Self>) {
+        // The comments pinned to this branch's tip, refreshed as the branch lands.
+        self.load_comments(project, cx);
         let Some(branches) = self.branches_for(project) else {
             return;
         };

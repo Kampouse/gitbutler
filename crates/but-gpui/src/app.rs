@@ -134,6 +134,7 @@ actions!(
     ]
 );
 actions!(pr, [OpenPullRequest]);
+actions!(review, [AddComment]);
 actions!(
     tiling,
     [
@@ -2259,6 +2260,12 @@ impl AppView {
             }
             _ => el,
         }
+    }
+
+    /// Ask what should change about the file under the cursor, pinned where agents read it.
+    fn add_comment(&mut self, _: &AddComment, window: &mut Window, cx: &mut Context<Self>) {
+        let detail = self.detail.clone();
+        detail.update(cx, |detail, cx| detail.comment_on_current(window, cx));
     }
 
     fn open_pull_request(
@@ -5867,6 +5874,7 @@ impl Render for AppView {
             )
             .on_action(cx.listener(Self::copy_selection))
             .on_action(cx.listener(Self::open_pull_request))
+            .on_action(cx.listener(Self::add_comment))
             .on_action(cx.listener(|this, _: &ToggleRead, _, cx| {
                 if let Some(selection) = this.selection(cx) {
                     (this.store).update(cx, |store, cx| store.toggle_read(&selection, cx))

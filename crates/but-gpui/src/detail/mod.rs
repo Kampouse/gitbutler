@@ -410,6 +410,8 @@ pub struct Detail {
     /// current one: see [`Detail::current_entry`].
     reading: Option<Entry>,
     diff: Option<LoadedDiff>,
+    /// The review comments pinned to the shown branch's tip, as cards in the file list.
+    comments: Vec<crate::backend::ReviewComment>,
     diff_error: Option<SharedString>,
     loading: Option<DiffKey>,
     /// The worktree changed while its diff was loading; load again when done.
@@ -889,6 +891,7 @@ impl Detail {
             reload_queued: false,
             selected_at: None,
             recent: Vec::new(),
+            comments: Vec::new(),
             _load: Task::ready(()),
             waiting_since: None,
             _waiting: Task::ready(()),

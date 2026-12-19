@@ -658,9 +658,50 @@ impl Detail {
                     menu: row.menu.or_else(|| self.diff_changes(pos, None, cx)),
                     ..row
                 };
-                Some(self.render_file_row(pos, &file.file, extras, solid, theme, cx))
+                let row = self.render_file_row(pos, &file.file, extras, solid, theme, cx);
+                // The comments pinned to this file, as cards under its row.
+                let pinned: Vec<&backend::ReviewComment> = (self.comments.iter())
+                    .filter(|comment| comment.file == file.file.path)
+                    .collect();
+                if pinned.is_empty() {
+                    Some(row)
+                } else {
+                    let mut col = div().flex().flex_col();
+                    col = col.child(row);
+                    for comment in pinned {
+                        col = col.child(Self::comment_card(comment, theme));
+                    }
+                    Some(col.into_any_element())
+                }
             }
         }
+    }
+
+    /// A card for a comment pinned to a file, in the list under the file's row: who said
+    /// what, in the app's own tone.
+    fn comment_card(comment: &backend::ReviewComment, theme: &Theme) -> AnyElement {
+        div()
+            .px_2()
+            .py_1()
+            .ml_2()
+            .rounded_sm()
+            .bg(theme.border_subtle)
+            .flex()
+            .flex_col()
+            .gap_0p5()
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(comment.author.clone()),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(theme.foreground)
+                    .child(comment.text.clone()),
+            )
+            .into_any_element()
     }
 
     /// The paths of the files of `source` being dragged, whole: some of a file leaves the rest
@@ -1676,18 +1717,14 @@ impl Detail {
         Some(items)
     }
 
-    /// Ask what should change about `file`, pinned as a note where agents read it: the
+    /// Where comments pin for `project`: the repo path and the commit they anchor, the
     /// selected branch's tip, else the merge under review, else where git's checkout is.
-    fn comment_on_file(
-        &mut self,
+    fn comment_anchor(
+        &self,
         project: &ProjectId,
-        file: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(path) = self.store.read(cx).path(project) else {
-            return;
-        };
+        cx: &App,
+    ) -> Option<(std::path::PathBuf, String)> {
+        let path = self.store.read(cx).path(project)?;
         let sha = self
             .branches_for(project)
             .and_then(|branches| branches.selected_branch())
@@ -1699,7 +1736,45 @@ impl Detail {
                     .and_then(|name| backend::branch_tip(&path, &name))
             })
             .or_else(|| backend::head_commit(&path));
-        let Some(sha) = sha else {
+        Some((path, sha?))
+    }
+
+    /// Read back the comments pinned to the shown branch's tip, for the file list's cards.
+    pub(crate) fn load_comments(&mut self, project: &ProjectId, cx: &mut Context<Self>) {
+        self.comments.clear();
+        let Some((path, sha)) = self.comment_anchor(project, cx) else {
+            return;
+        };
+        self.comments = backend::review_notes(&path, &sha);
+        cx.notify();
+    }
+
+    /// Comment on the file under the cursor, as `c` asks for.
+    pub(crate) fn comment_on_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = self.shown_cursor_path(cx) else {
+            return;
+        };
+        let Some(key) = self.diff.as_ref().map(|diff| diff.key.clone()) else {
+            return;
+        };
+        self.comment_on_file(&key.project, path, window, cx);
+    }
+
+    /// Whether there's a file under the cursor to hang a comment on.
+    pub(crate) fn commentable(&self, cx: &App) -> bool {
+        self.shown_cursor_path(cx).is_some()
+    }
+
+    /// Ask what should change about `file`, pinned as a note where agents read it: the
+    /// selected branch's tip, else the merge under review, else where git's checkout is.
+    fn comment_on_file(
+        &mut self,
+        project: &ProjectId,
+        file: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((_path, sha)) = self.comment_anchor(project, cx) else {
             return;
         };
         let input =

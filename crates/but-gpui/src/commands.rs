@@ -4,8 +4,8 @@
 use gpui::{Action, App, Window};
 
 use crate::app::{
-    ActualSize, AddProject, AppView, ChangeTheme, CheckForUpdates, CopySelection, Fetch,
-    FocusChanges, FocusDiff, FocusNavigator, FocusTerminals, NewBranch, NewBranchOnTop,
+    ActualSize, AddComment, AddProject, AppView, ChangeTheme, CheckForUpdates, CopySelection,
+    Fetch, FocusChanges, FocusDiff, FocusNavigator, FocusTerminals, NewBranch, NewBranchOnTop,
     OpenPullRequest, Pull, Push, Quit, Redo, StartAmend, StartCommit, ToggleDetail, ToggleFileTree,
     ToggleFullScreen, ToggleNavigator, ToggleNavigatorPlace, ToggleTerminalOverview, Undo,
     UpdateFromTarget, UpdateWorkspace, UpdateWorktrees, ZoomIn, ZoomOut,
@@ -168,6 +168,7 @@ commands! {
     Redo => "Redo",
     Push => "Push" risky { phrase: push_phrase, listed: pushable },
     OpenPullRequest => "Open branch on GitHub" { listed: opens_on_github },
+    AddComment => "Add comment" { listed: commentable },
     Fetch => "Fetch",
     Pull => "Pull",
     UpdateFromTarget => "Update workspace and worktrees" { listed: target_moved },
@@ -520,6 +521,11 @@ fn briefs_off(app: &AppView, cx: &App) -> bool {
 
 fn has_pull_request(app: &AppView, cx: &App) -> bool {
     app.pull_request_url(cx).is_some()
+}
+
+/// A file under the cursor to hang a comment on.
+fn commentable(app: &AppView, cx: &App) -> bool {
+    app.detail.read(cx).commentable(cx)
 }
 
 /// A pull request to open, or a branch GitHub shows as one through its compare view.
