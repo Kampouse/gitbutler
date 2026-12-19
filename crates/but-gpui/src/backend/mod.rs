@@ -586,27 +586,55 @@ fn write_note(
     Ok(())
 }
 
+/// One line of plain text, as a markdown list item needs it: what another client wrote
+/// with newlines or a leading marker stays one line of this item, not new ones.
+fn one_line(text: &str) -> String {
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.starts_with('-') || flat.starts_with('[') {
+        format!("\\{flat}")
+    } else {
+        flat
+    }
+}
+
 /// The review as markdown, for pasting it anywhere: checkboxes say what's dealt with, a
-/// range says where, and a reply sits under what it answers, indented.
+/// range says where, and a reply sits under what it answers, indented. A reply whose
+/// parent is gone, or that answers another reply, stands on its own, marked — nothing
+/// said is lost to a shifted index.
 pub fn review_markdown(comments: &[ReviewComment]) -> String {
+    let where_ = |comment: &ReviewComment| match (comment.line, comment.end) {
+        (Some(line), Some(end)) if end > line => format!(":{line}-{end}"),
+        (Some(line), _) => format!(":{line}"),
+        _ => String::new(),
+    };
+    let item = |comment: &ReviewComment| {
+        let mark = if comment.resolved { "x" } else { " " };
+        format!(
+            "- [{}] `{}{}` {} — {}",
+            mark,
+            comment.file,
+            where_(comment),
+            one_line(&comment.text),
+            comment.author
+        )
+    };
     let mut lines = Vec::new();
     for (at, comment) in comments.iter().enumerate() {
-        if comment.reply_to.is_some() {
+        let parent = comment
+            .reply_to
+            .and_then(|ix| comments.get(ix))
+            .filter(|parent| parent.reply_to.is_none());
+        if parent.is_some() {
             continue;
         }
-        let where_ = match (comment.line, comment.end) {
-            (Some(line), Some(end)) if end > line => format!(":{line}-{end}"),
-            (Some(line), _) => format!(":{line}"),
-            _ => String::new(),
-        };
-        let mark = if comment.resolved { "x" } else { " " };
-        lines.push(format!(
-            "- [{}] `{}{}` {} — {}",
-            mark, comment.file, where_, comment.text, comment.author
-        ));
+        let mut line = item(comment);
+        if comment.reply_to.is_some() {
+            line = format!("↩ {line}");
+        }
+        lines.push(line);
         for reply in comments.iter() {
             if reply.reply_to == Some(at) {
-                lines.push(format!("  - {} — {}", reply.text, reply.author));
+                lines.push(format!("  - {} — {}", one_line(&reply.text), reply.author));
             }
         }
     }
@@ -716,6 +744,21 @@ mod review_note_tests {
         );
         assert!(!review_notes(&dir, &sha)[0].resolved);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn markdown_keeps_dangling_replies_and_stays_one_line() {
+        // A reply naming an entry that's gone stands on its own, marked.
+        let mut orphan = said("app.py", "this one lost its parent", 1_000);
+        orphan.reply_to = Some(9);
+        // Another writer's multi-line text stays one list item, its leading marker escaped.
+        let mut loud = said("lib.rs", "- starts like a list item\nsecond line", 2_000);
+        loud.resolved = true;
+        let markdown = review_markdown(&[orphan, loud]);
+        assert_eq!(
+            markdown,
+            "↩ - [ ] `app.py` this one lost its parent — Jean\n- [x] `lib.rs` \\- starts like a list item second line — Jean"
+        );
     }
 
     #[test]

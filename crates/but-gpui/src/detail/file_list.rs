@@ -1846,7 +1846,17 @@ impl Detail {
             .iter()
             .any(|comment| comment.file == path && !comment.resolved);
         let said = match backend::resolve_review_notes(&anchor, &sha, &path, resolve) {
-            Ok(0) => return,
+            Ok(0) => {
+                let said = if resolve {
+                    "Already all done".to_owned()
+                } else {
+                    "Already all open".to_owned()
+                };
+                self.app.update_later(window, cx, move |app, _, cx| {
+                    app.store.update(cx, |store, cx| store.snack(said, cx));
+                });
+                return;
+            }
             Ok(n) if resolve => format!("{n} comment{} done", if n == 1 { "" } else { "s" }),
             Ok(n) => format!("{n} comment{} reopened", if n == 1 { "" } else { "s" }),
             Err(err) => format!("Couldn't mark it: {err}"),
@@ -1870,6 +1880,10 @@ impl Detail {
             .iter()
             .rposition(|comment| comment.file == path && comment.reply_to.is_none())
         else {
+            let said = "No comment to reply to on this file".to_owned();
+            self.app.update_later(window, cx, move |app, _, cx| {
+                app.store.update(cx, |store, cx| store.snack(said, cx));
+            });
             return;
         };
         self.comment_on_file(&key.project, path, None, Some(reply_to), window, cx);
@@ -1940,6 +1954,8 @@ impl Detail {
                     comment.hunk = anchor.map(|(hunk, _, _)| hunk);
                     comment.reply_to = reply_to;
                     let file = file.clone();
+                    let detail = app.detail.clone();
+                    let reload = project.clone();
                     app.store.update(cx, |store, cx| {
                         store.apply(
                             &project,
@@ -1951,6 +1967,9 @@ impl Detail {
                             },
                             move |store, _done, cx| {
                                 store.snack(format!("Comment pinned on {file}"), cx);
+                                detail.update(cx, |detail, cx| {
+                                    detail.load_comments(&reload, cx)
+                                });
                             },
                             cx,
                         );
