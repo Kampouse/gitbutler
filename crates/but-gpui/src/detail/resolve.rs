@@ -784,6 +784,18 @@ impl Detail {
         conflict::row(part, row, theme)
     }
 
+    /// Whether this is the review of a merge the checkout is in — a plain merge with its
+    /// conflicts unresolved. Its banner already says the git operation is under way.
+    pub(super) fn is_merge_review(
+        &self,
+        conflicted: &Conflicted,
+        workspace: &backend::Workspace,
+    ) -> bool {
+        matches!(conflicted, Conflicted::Files(Checkout::Main))
+            && workspace.editing.is_none()
+            && workspace.git_operation == Some("git merge")
+    }
+
     /// The conflicts shown as a condition of the page, with what helps: how many are left
     /// and between what, the older conflicted commit to start from, and for uncommitted files,
     /// Apply, which a commit has in its header.
@@ -832,19 +844,14 @@ impl Detail {
             .unwrap_or_default();
         // A merge the checkout is in: the review names the two branches, and its decisions
         // are what the banner counts.
-        let merge = match (&conflicted, workspace.editing.is_none()) {
-            (Conflicted::Files(Checkout::Main), true)
-                if workspace.git_operation == Some("git merge") =>
-            {
-                let into = (workspace.target.as_ref())
-                    .map(|target| target.branch.clone())
-                    .unwrap_or_else(|| "the checked-out branch".to_owned());
-                Some((own.0.clone(), into))
-            }
-            _ => None,
-        };
+        let merge = self.is_merge_review(&conflicted, workspace).then(|| {
+            let into = (workspace.target.as_ref())
+                .map(|target| target.branch.clone())
+                .unwrap_or_else(|| "the checked-out branch".to_owned());
+            (own.0.clone(), into)
+        });
         let apply = (matches!(conflicted, Conflicted::Files(_)) && decided > 0).then(|| {
-            let style = banner_action("apply-resolutions", "Apply");
+            let style = banner_action("apply-resolutions", "Apply", Hue::Gray);
             apply_with(style, decided, entity.clone())
         });
         let (title, detail, action): (String, String, Option<AnyElement>) = match older {
@@ -856,7 +863,7 @@ impl Detail {
                      of these."
                         .into(),
                     Some(
-                        banner_action("go-older", "Go to it")
+                        banner_action("go-older", "Go to it", Hue::Warn)
                             .on_click(move |_, _, cx| {
                                 store_entity.update(cx, |store, cx| {
                                     store
@@ -1127,32 +1134,37 @@ pub(super) fn review_banner(
         .pr(dp(8.))
         .py(dp(6.))
         .rounded(dp(theme.shape.card))
-        .bg(theme.surface(Hue::Warn))
-        .text_color(theme.warning_soft_foreground)
+        .bg(theme.surface(Hue::Gray))
+        .text_color(theme.foreground)
         .child(
-            h_flex()
-                .gap(dp(8.))
-                .child(icon_at(Icon::Warning, 14.).text_color(theme.warning_soft_foreground))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_13()
-                        .semibold()
-                        .child(title),
-                ),
+            h_flex().gap(dp(8.)).child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_13()
+                    .semibold()
+                    .child(title),
+            ),
         )
         .children(action)
-        .child(div().w_full().min_w_0().truncate().text_12().child(detail))
+        .child(
+            div()
+                .w_full()
+                .min_w_0()
+                .truncate()
+                .text_12()
+                .text_color(theme.subtle_foreground)
+                .child(detail),
+        )
 }
 
 /// A banner's fix: a small ghost button in the banner's colour.
-pub(super) fn banner_action(id: &'static str, label: &'static str) -> crate::ui::Button {
+pub(super) fn banner_action(id: &'static str, label: &'static str, tint: Hue) -> crate::ui::Button {
     button(id, label)
         .small()
         .style(ButtonStyle::Ghost)
-        .tint(Hue::Warn)
+        .tint(tint)
 }
 
 impl AppView {

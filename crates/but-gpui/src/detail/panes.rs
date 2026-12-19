@@ -28,7 +28,7 @@ use crate::layout_menu::{
 use crate::navigator::{SelectFirst, SelectLast, upstream_label};
 use crate::overlays::MenuItem;
 use crate::state::{Part, ProjectId, ProjectTab, Section, Selection, Side};
-use crate::theme::{Theme, tokens};
+use crate::theme::{Hue, Theme, tokens};
 use crate::ui::Text;
 use crate::ui::fold::{MOVING_ROWS, Moved, clipped};
 use crate::ui::illustration::Illustration;
@@ -540,8 +540,15 @@ impl Detail {
         };
 
         let banner = self.conflict_banner(cx.entity().downgrade(), cx);
-        // Committing here while Git is partway through something leaves it there.
-        let unfinished = git_operation.map(|op| unfinished_banner(op, theme));
+        // Committing here while Git is partway through something leaves it there. The
+        // merge review's banner already says so, so the warning would double it up.
+        let review = (self.conflicted()).is_some_and(|(project, conflicted)| {
+            (self.store.read(cx).workspace(&project))
+                .is_some_and(|ws| self.is_merge_review(&conflicted, ws))
+        });
+        let unfinished = git_operation
+            .filter(|_| !review)
+            .map(|op| unfinished_banner(op, theme));
         v_flex()
             .size_full()
             .children(unfinished)
@@ -1438,7 +1445,7 @@ impl Detail {
                     false => format!("The oldest is in {}, below this branch.", holder.name),
                 },
                 Some(
-                    super::resolve::banner_action("resolve", "Resolve")
+                    super::resolve::banner_action("resolve", "Resolve", Hue::Warn)
                         .on_click(move |_, window, cx| {
                             let project = project.clone();
                             app.update_later(window, cx, move |app, window, cx| {

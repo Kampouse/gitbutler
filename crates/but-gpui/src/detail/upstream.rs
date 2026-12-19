@@ -2074,7 +2074,7 @@ impl Detail {
             // shows on hover, the column being narrow.
             fetch_error.map(|err| {
                 let last = fetched.map(|at| format!(" It last fetched {}.", crate::ui::ago(at)));
-                let again = super::resolve::banner_action("fetch-again", "Try again")
+                let again = super::resolve::banner_action("fetch-again", "Try again", Hue::Warn)
                     .busy(fetching.then_some("Fetching"))
                     .dispatch(&crate::app::Fetch);
                 super::resolve::warn_banner(
