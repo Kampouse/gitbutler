@@ -335,6 +335,16 @@ impl Detail {
                     this.hide_files(true, false, cx);
                     this.wanted = None;
                 }
+                // With nothing else in mind, a list that just landed selects the branch that's
+                // checked out, which a plain-git checkout's workspace doesn't name.
+                if let Some(branches) = this.branches.get_mut(&project)
+                    && branches.selected.is_none()
+                    && let Some(path) = this.store.read(cx).path(&project)
+                    && let Some(head) = backend::checked_out_branch(&path)
+                    && branches.list.iter().any(|b| b.ref_name == head)
+                {
+                    branches.selected = Some(head);
+                }
                 this.load_open_commits(&project, cx);
                 if shown {
                     this.open_waiting(true, cx);
