@@ -228,7 +228,16 @@ impl Detail {
                     named("Your changes", "your changes"),
                     target.unwrap_or_else(|| named("Upstream", "upstream")),
                 ],
-                [ours, theirs] => [named(ours, ours), named(theirs, theirs)],
+                [ours, theirs] => [
+                    // In a merge the base side is the checked-out branch: say its name,
+                    // not git's "HEAD" placeholder.
+                    (workspace
+                        .filter(|ws| self.is_merge_review(&conflicted, ws))
+                        .and_then(|ws| ws.target.as_ref())
+                        .map(|target| named(&target.branch, &target.branch)))
+                    .unwrap_or_else(|| named(ours, ours)),
+                    named(theirs, theirs),
+                ],
             },
         }
     }
@@ -906,11 +915,11 @@ impl Detail {
             ),
             None => match &merge {
                 Some((incoming, into)) => (
-                    format!(
-                        "Merge review · {} to decide",
-                        plural(total - decided, "conflict")
-                    ),
-                    format!("Merging {incoming} into {into}."),
+                    format!("Merging {incoming} into {into}"),
+                    match total - decided {
+                        0 => "All decided — apply to finish.".into(),
+                        left => format!("{} left, then apply.", plural(left, "decision")),
+                    },
                     apply,
                 ),
                 None => (

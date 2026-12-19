@@ -333,7 +333,7 @@ fn bar(row: &Row, theme: &Theme) -> AnyElement {
                 .min_w_0()
                 .truncate()
                 .text_color(color)
-                .child(format!("Conflict {} of {}", row.number, row.total)),
+                .child(format!("Decision {} of {}", row.number, row.total)),
         )
         .child(segmented(
             true,
