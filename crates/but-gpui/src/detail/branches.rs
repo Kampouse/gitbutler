@@ -1040,6 +1040,51 @@ impl Detail {
         );
     }
 
+    /// The tip of `ref_name` and how many review comments are pinned to it, as the menu
+    /// names both. `None` where the repo is unknown, and for a tip nothing is pinned to.
+    fn review_at_tip(
+        &self,
+        project: &ProjectId,
+        ref_name: &FullName,
+        cx: &Context<Self>,
+    ) -> Option<(String, usize)> {
+        let branch = self.listed_branch(project, ref_name)?;
+        let path = self.store.read(cx).path(project)?;
+        let tip = branch.tip.0.to_string();
+        let count = backend::review_notes(&path, &tip).len();
+        (count > 0).then_some((tip, count))
+    }
+
+    /// Hand the pinned review to Hermes, which starts the pass and reports to Jean's chat.
+    fn submit_review(
+        &mut self,
+        project: &ProjectId,
+        ref_name: &FullName,
+        tip: String,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(path) = self.store.read(cx).path(project) else {
+            return;
+        };
+        let branch = ref_name.to_string();
+        let count = backend::review_notes(&path, &tip).len();
+        let sent_note = format!("Review of {ref_name} sent to Hermes");
+        let _hermes = cx.spawn(async move |this, cx| {
+            let sent =
+                backend::run(move || backend::hermes_submit(&path, &branch, &tip, count)).await;
+            this.update(cx, |this, cx| {
+                let note = match sent {
+                    Ok(()) => sent_note,
+                    Err(err) => format!("Hermes didn't take the review: {err}"),
+                };
+                this.store.update(cx, |store, cx| store.snack(note, cx));
+            })
+            .ok();
+        });
+        self._hermes_load = _hermes;
+    }
+
     /// What the Branches page offers for its branch `ref_name`, as right-clicking it does.
     pub(crate) fn branch_menu_items(
         &self,
@@ -1079,6 +1124,24 @@ impl Detail {
                 .to_owned();
             Some((Some(ref_name), name))
         });
+        // The review comments pinned to this branch go to Hermes with one poke, which
+        // starts the pass where Jean's chat is, no relaying by hand.
+        if local && let Some((tip, count)) = self.review_at_tip(project, ref_name, cx) {
+            let (detail, project, ref_name) =
+                (cx.entity().downgrade(), project.clone(), ref_name.clone());
+            items.push(
+                MenuItem::new(
+                    format!("Submit review to Hermes ({count})"),
+                    move |_, window, cx| {
+                        (detail.update(cx, |detail, cx| {
+                            detail.submit_review(&project, &ref_name, tip.clone(), window, cx)
+                        }))
+                        .ok();
+                    },
+                )
+                .separated(),
+            );
+        }
         let head = head.filter(|(head_ref, _)| head_ref.as_ref() != Some(ref_name));
         if local && let Some((_, head_name)) = head {
             let (detail, project, ref_name) =

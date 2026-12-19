@@ -71,6 +71,8 @@ chrono = { workspace = true, features = ["clock"] }
 gix = { workspace = true, features = ["sha1", "blame", "mailmap", "serde"] }
 git2 = { workspace = true }
 reqwest.workspace = true
+sha2.workspace = true
+hmac.workspace = true
 md5.workspace = true
 # Reading the icon links in a project's HTML and root route.
 regex.workspace = true

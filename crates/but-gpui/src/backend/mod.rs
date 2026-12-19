@@ -47,6 +47,8 @@ use but_core::{
     ChangeState, IgnoredWorktreeChange, IgnoredWorktreeTreeChangeStatus, TreeChange, TreeStatus,
 };
 use but_ctx::Context;
+use hmac::Mac;
+use sha2::Sha256;
 
 pub use diff::{DiffSource, blame_lines, commit_paths, file_lines, load_diff};
 pub use intent::{Intent, OpKind, apply, now_millis};
@@ -367,6 +369,90 @@ pub fn github_compare_url(path: &Path, branch: &FullName) -> Option<String> {
     Some(format!(
         "https://github.com/{owner}/{repository}/compare/{short}"
     ))
+}
+
+/// Where this app hands a finished review to Hermes, which starts the pass and reports
+/// back to Jean's chat, so he never leaves the app to be heard.
+const HERMES_REVIEW_WEBHOOK: &str = "http://127.0.0.1:8644/webhooks/but-review";
+
+/// The gateway runs on the machine the agent does, so another machine's app names it in
+/// this file. Without the file, this machine's gateway.
+fn hermes_webhook_url() -> String {
+    let home = std::env::var("HOME").unwrap_or_default();
+    std::fs::read_to_string(format!("{home}/.config/but-review/webhook-url"))
+        .map(|url| url.trim().to_owned())
+        .unwrap_or_else(|_| HERMES_REVIEW_WEBHOOK.to_owned())
+}
+
+/// Put the review where the agent can see it: the branch and its pinned notes pushed to
+/// origin. Git leaves notes behind on push by default, and the agent reads them from its
+/// own clone, so what stays on this machine only never gets reviewed.
+fn push_review(path: &Path, branch: &str) -> Result<()> {
+    let short = branch.strip_prefix("refs/heads/").unwrap_or(branch);
+    let output = std::process::Command::new("git")
+        .args([
+            "push",
+            "origin",
+            "refs/notes/but-review",
+            &format!("refs/heads/{short}"),
+        ])
+        .current_dir(path)
+        .output()?;
+    if !output.status.success() {
+        anyhow::bail!("{}", String::from_utf8_lossy(&output.stderr).trim());
+    }
+    Ok(())
+}
+
+/// Where the gateway keeps the secret this webhook signs with, as the app reads it.
+fn hermes_webhook_secret() -> Result<String> {
+    let home = std::env::var("HOME").context("no home directory")?;
+    Ok(
+        std::fs::read_to_string(format!("{home}/.config/but-review/webhook-secret"))?
+            .trim()
+            .to_owned(),
+    )
+}
+
+/// Tell Hermes that `branch` at `tip` has `count` pinned review comments waiting, so the
+/// agent's pass starts without Jean having to say so anywhere else. Signed the way the
+/// gateway's webhook adapter checks: HMAC-SHA256 over the raw body, `sha256=` prefixed.
+pub fn hermes_submit(path: &Path, branch: &str, tip: &str, count: usize) -> Result<()> {
+    let repo = git2::Repository::open(path)?;
+    let url = repo
+        .find_remote("origin")
+        .ok()
+        .and_then(|remote| remote.url().ok().map(str::to_owned))
+        .context("no origin to name the repo by")?;
+    let (owner, repository) = github_repo(&url).context("origin isn't a GitHub remote")?;
+    let body = serde_json::json!({
+        "repo": format!("{owner}/{repository}"),
+        "branch": branch,
+        "tip": tip,
+        "count": count,
+    })
+    .to_string();
+    let mut mac = hmac::Hmac::<Sha256>::new_from_slice(hermes_webhook_secret()?.as_bytes())?;
+    mac.update(body.as_bytes());
+    let signature: String = (mac.finalize().into_bytes().iter())
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let client = but_http::client_builder()?
+        .timeout(std::time::Duration::from_secs(5))
+        .build()?;
+    push_review(path, branch)?;
+    let response = runtime().block_on(
+        client
+            .post(hermes_webhook_url())
+            .header("X-Hub-Signature-256", format!("sha256={signature}"))
+            .header("Content-Type", "application/json")
+            .body(body)
+            .send(),
+    )?;
+    if !response.status().is_success() {
+        anyhow::bail!("Hermes didn't take the review ({})", response.status());
+    }
+    Ok(())
 }
 
 #[cfg(test)]

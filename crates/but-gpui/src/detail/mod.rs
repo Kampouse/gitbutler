@@ -579,6 +579,8 @@ pub struct Detail {
     /// What's fetched of other machines' branches; see `detail/machine.rs`.
     mesh: machine::MeshFetches,
     _branch_commits_load: Task<()>,
+    /// The review handoff to Hermes, while it's out.
+    _hermes_load: Task<()>,
     /// Each History page's operations, the same way, and its filter.
     history: HashMap<ProjectId, history::History>,
     history_filter: Entity<TextInput>,
@@ -968,6 +970,7 @@ impl Detail {
             _branches_load: Task::ready(()),
             mesh: machine::MeshFetches::default(),
             _branch_commits_load: Task::ready(()),
+            _hermes_load: Task::ready(()),
             history: HashMap::new(),
             history_filter,
             history_scroll: panes::side_list_state(),
