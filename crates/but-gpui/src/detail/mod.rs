@@ -703,6 +703,10 @@ impl Detail {
                         this.shown_changed(window, cx);
                     }
                     if this.selected_project().as_ref() == Some(project) {
+                        // The workspace read may be the first to see a merge under way.
+                        if this.yield_to_merge_review(cx) {
+                            return;
+                        }
                         this.follow_into_commit(project, cx);
                         this.reload_page(false, cx);
                         // A reload that didn't touch the files shown, like the forge poll's,
@@ -1189,6 +1193,29 @@ impl Detail {
         }
     }
 
+    /// While a merge the checkout is in has conflicts, the project's overview yields to its
+    /// review: the changes page holds the decisions, and none of the churn. Says whether it
+    /// did.
+    fn yield_to_merge_review(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.pinned.is_some() {
+            return false;
+        }
+        let Some(Selection::Project(project)) = self.store.read(cx).selection.as_ref() else {
+            return false;
+        };
+        let project = project.clone();
+        let under_merge = (self.store.read(cx).workspace(&project)).is_some_and(|ws| {
+            ws.git_operation == Some("git merge")
+                && ws.uncommitted.iter().any(|file| file.conflicted)
+        });
+        if under_merge {
+            let review = Selection::Uncommitted(project, Checkout::Main);
+            self.store
+                .update(cx, |store, cx| store.select(Some(review), cx));
+        }
+        under_merge
+    }
+
     /// Show what's selected now, or for a pinned page what it was pinned to, once it's found.
     fn shown_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.shown_changed_on(None, window, cx)
@@ -1205,6 +1232,11 @@ impl Detail {
         self.note_places(cx);
         if self.pinned.is_none() {
             self.shows = self.store.read(cx).selection.clone();
+        }
+        // A merge the checkout is in has its review where the changes are: the project's
+        // overview churn can wait until the merge is applied or aborted.
+        if self.yield_to_merge_review(cx) {
+            return;
         }
         // A commit an operation rewrote is still the one being looked at.
         let followed = (self.key_for_selection(cx)).is_some_and(|key| self.follows(&key, cx));

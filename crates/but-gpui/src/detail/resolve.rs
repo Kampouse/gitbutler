@@ -830,6 +830,19 @@ impl Detail {
         let [base, own] = (self.conflicts().next())
             .map(|(_, _, c)| self.side_names(c, cx))
             .unwrap_or_default();
+        // A merge the checkout is in: the review names the two branches, and its decisions
+        // are what the banner counts.
+        let merge = match (&conflicted, workspace.editing.is_none()) {
+            (Conflicted::Files(Checkout::Main), true)
+                if workspace.git_operation == Some("git merge") =>
+            {
+                let into = (workspace.target.as_ref())
+                    .map(|target| target.branch.clone())
+                    .unwrap_or_else(|| "the checked-out branch".to_owned());
+                Some((own.0.clone(), into))
+            }
+            _ => None,
+        };
         let apply = (matches!(conflicted, Conflicted::Files(_)) && decided > 0).then(|| {
             let style = banner_action("apply-resolutions", "Apply");
             apply_with(style, decided, entity.clone())
@@ -869,7 +882,12 @@ impl Detail {
                 None,
             ),
             None if decided == total => (
-                format!("{} ready to apply", plural(total, "conflict")),
+                match &merge {
+                    // The banner sits in the narrow side pane: the count in its title,
+                    // the merge in its one-line detail.
+                    Some(_) => "Merge review · ready to apply".into(),
+                    None => format!("{} ready to apply", plural(total, "conflict")),
+                },
                 // The oplog only records the main checkout, and not while a commit's edited.
                 match (total, no_undo) {
                     (1, None) => "Apply resolves it in one step you can undo.".into(),
@@ -879,14 +897,24 @@ impl Detail {
                 },
                 apply,
             ),
-            None => (
-                format!("{} to resolve", plural(total - decided, "conflict")),
-                format!(
-                    "{} and {} both changed these lines. Pick what each keeps.",
-                    own.0, base.1
+            None => match &merge {
+                Some((incoming, into)) => (
+                    format!(
+                        "Merge review · {} to decide",
+                        plural(total - decided, "conflict")
+                    ),
+                    format!("Merging {incoming} into {into}."),
+                    apply,
                 ),
-                apply,
-            ),
+                None => (
+                    format!("{} to resolve", plural(total - decided, "conflict")),
+                    format!(
+                        "{} and {} both changed these lines. Pick what each keeps.",
+                        own.0, base.1
+                    ),
+                    apply,
+                ),
+            },
         };
         let detail = match (other, conflicted) {
             (0, _) => detail,
@@ -903,7 +931,12 @@ impl Detail {
                  it is."
             ),
         };
-        let banner = warn_banner(title, detail, action, theme);
+        // The merge review names its branches on the page, not just on hover.
+        let banner: AnyElement = if merge.is_some() {
+            review_banner(title, detail, action, theme).into_any_element()
+        } else {
+            warn_banner(title, detail, action, theme).into_any_element()
+        };
         match self.conflict_file_index(entity) {
             Some(index) => Some(
                 v_flex()
@@ -912,7 +945,7 @@ impl Detail {
                     .child(index)
                     .into_any_element(),
             ),
-            None => Some(banner.into_any_element()),
+            None => Some(banner),
         }
     }
 
@@ -1075,6 +1108,43 @@ pub(super) fn warn_banner(
                 .child(title),
         )
         .children(action)
+}
+
+/// Like [`warn_banner`], but the detail is part of the banner rather than just its
+/// tooltip: the merge review names its branches on the page, not on hover.
+pub(super) fn review_banner(
+    title: impl Into<gpui::SharedString>,
+    detail: impl Into<gpui::SharedString>,
+    action: Option<AnyElement>,
+    theme: &Theme,
+) -> gpui::Stateful<gpui::Div> {
+    let (title, detail) = (title.into(), detail.into());
+    v_flex()
+        .id(title.clone())
+        .w_full()
+        .gap(dp(2.))
+        .pl(dp(10.))
+        .pr(dp(8.))
+        .py(dp(6.))
+        .rounded(dp(theme.shape.card))
+        .bg(theme.surface(Hue::Warn))
+        .text_color(theme.warning_soft_foreground)
+        .child(
+            h_flex()
+                .gap(dp(8.))
+                .child(icon_at(Icon::Warning, 14.).text_color(theme.warning_soft_foreground))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_13()
+                        .semibold()
+                        .child(title),
+                ),
+        )
+        .children(action)
+        .child(div().w_full().min_w_0().truncate().text_12().child(detail))
 }
 
 /// A banner's fix: a small ghost button in the banner's colour.
