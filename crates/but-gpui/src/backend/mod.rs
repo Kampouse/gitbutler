@@ -297,6 +297,42 @@ fn checkout(ctx: &Context, worktree: Option<&bstr::BStr>) -> Result<gix::Reposit
     }
 }
 
+/// The local branch a merge under way is bringing in, by MERGE_HEAD: what the merge review
+/// links to, to show the branch's whole contribution from where it forked off the target.
+/// None without a merge, or when no local branch sits at the merged tip.
+pub fn merge_head_branch(path: &Path) -> Result<Option<FullName>> {
+    let repo = checkout(&open(path)?, None)?;
+    let Some(hex) = std::fs::read_to_string(repo.path().join("MERGE_HEAD"))
+        .ok()
+        .filter(|hex| !hex.trim().is_empty())
+    else {
+        return Ok(None);
+    };
+    let Ok(id) = gix::ObjectId::from_hex(hex.trim().as_bytes()) else {
+        return Ok(None);
+    };
+    let Some(name) = repo
+        .references()
+        .ok()
+        .map(|refs| {
+            refs.prefixed("refs/heads/")
+                .into_iter()
+                .flatten()
+                .flatten()
+                .find(|branch| {
+                    branch
+                        .try_id()
+                        .is_some_and(|tip| tip.as_bytes() == id.as_bytes())
+                })
+                .map(|branch| branch.name().to_owned())
+        })
+        .unwrap_or(None)
+    else {
+        return Ok(None);
+    };
+    Ok(Some(name))
+}
+
 /// Uncommitted files read before, shown again rather than read: reading them is most of a
 /// load, and an operation that changes only commits and branches leaves them as they are.
 #[derive(Default)]

@@ -15,7 +15,7 @@ use super::{Detail, DiffSource};
 use crate::app::AppView;
 use crate::backend::conflicts::{self, Keep};
 use crate::backend::{self, Branch, Checkout, Commit, CommitId, Conflict, FullName, Workspace, ai};
-use crate::state::{Overlay, ProjectId, Rereads, Selection, snack};
+use crate::state::{Overlay, ProjectId, ProjectTab, Rereads, Selection, snack};
 use crate::theme::{Hue, Theme};
 use crate::transfer::{Move, Op};
 use crate::ui::Text;
@@ -863,10 +863,12 @@ impl Detail {
             let style = banner_action("apply-resolutions", "Apply", Hue::Gray);
             apply_with(style, decided, entity.clone())
         });
-        let (title, detail, action): (String, String, Option<AnyElement>) = match older {
-            Some(older) => {
-                let store_entity = self.store.clone();
-                (
+        let (title, detail, action): (String, String, Option<AnyElement>) = {
+            let value = project.clone();
+            match older {
+                Some(older) => {
+                    let store_entity = self.store.clone();
+                    (
                     "An older commit conflicts too".into(),
                     "Resolve it first: this one is rebuilt on top of it, which can settle some \
                      of these."
@@ -876,62 +878,124 @@ impl Detail {
                             .on_click(move |_, _, cx| {
                                 store_entity.update(cx, |store, cx| {
                                     store
-                                        .select(Some(Selection::Commit(project.clone(), older)), cx)
+                                        .select(Some(Selection::Commit(value.clone(), older)), cx)
                                 })
                             })
                             .into_any_element(),
                     ),
                 )
-            }
-            None if total == 0 => (
-                format!("{} left conflicted", plural(other, "file")),
-                match conflicted {
-                    // A commit's files have no Mark resolved in their menu.
-                    Conflicted::Commit(_) => match other {
-                        1 => "It can only be resolved in a terminal, with `but resolve`.".into(),
-                        _ => "They can only be resolved in a terminal, with `but resolve`.".into(),
+                }
+                None if total == 0 => (
+                    format!("{} left conflicted", plural(other, "file")),
+                    match conflicted {
+                        // A commit's files have no Mark resolved in their menu.
+                        Conflicted::Commit(_) => match other {
+                            1 => {
+                                "It can only be resolved in a terminal, with `but resolve`.".into()
+                            }
+                            _ => "They can only be resolved in a terminal, with `but resolve`."
+                                .into(),
+                        },
+                        Conflicted::Files(_) => {
+                            "Right-click a file to mark it resolved as it is.".into()
+                        }
                     },
-                    Conflicted::Files(_) => {
-                        "Right-click a file to mark it resolved as it is.".into()
-                    }
-                },
-                None,
-            ),
-            None if decided == total => (
-                match &merge {
-                    // The banner sits in the narrow side pane: the count in its title,
-                    // the merge in its one-line detail.
-                    Some(_) => "Merge review · ready to apply".into(),
-                    None => format!("{} ready to apply", plural(total, "conflict")),
-                },
-                // The oplog only records the main checkout, and not while a commit's edited.
-                match (total, no_undo) {
-                    (1, None) => "Apply resolves it in one step you can undo.".into(),
-                    (_, None) => "Apply resolves them in one step you can undo.".into(),
-                    (1, Some(why)) => format!("Apply resolves it. {why}"),
-                    (_, Some(why)) => format!("Apply resolves them. {why}"),
-                },
-                apply,
-            ),
-            None => match &merge {
-                Some((incoming, into)) => (
-                    format!("Merging {incoming} into {into}"),
-                    match total - decided {
-                        0 => "All decided — apply to finish.".into(),
-                        left => format!("{} left, then apply.", plural(left, "decision")),
+                    None,
+                ),
+                None if decided == total => (
+                    match &merge {
+                        // The banner sits in the narrow side pane: the count in its title,
+                        // the merge in its one-line detail.
+                        Some(_) => "Merge review · ready to apply".into(),
+                        None => format!("{} ready to apply", plural(total, "conflict")),
+                    },
+                    // The oplog only records the main checkout, and not while a commit's edited.
+                    match (total, no_undo) {
+                        (1, None) => "Apply resolves it in one step you can undo.".into(),
+                        (_, None) => "Apply resolves them in one step you can undo.".into(),
+                        (1, Some(why)) => format!("Apply resolves it. {why}"),
+                        (_, Some(why)) => format!("Apply resolves them. {why}"),
                     },
                     apply,
                 ),
-                None => (
-                    format!("{} to resolve", plural(total - decided, "conflict")),
-                    format!(
-                        "{} and {} both changed these lines. Pick what each keeps.",
-                        own.0, base.1
+                None => match &merge {
+                    Some((incoming, into)) => (
+                        format!("Merging {incoming} into {into}"),
+                        match total - decided {
+                            0 => "All decided — apply to finish.".into(),
+                            left => format!("{} left, then apply.", plural(left, "decision")),
+                        },
+                        apply,
                     ),
-                    apply,
-                ),
-            },
+                    None => (
+                        format!("{} to resolve", plural(total - decided, "conflict")),
+                        format!(
+                            "{} and {} both changed these lines. Pick what each keeps.",
+                            own.0, base.1
+                        ),
+                        apply,
+                    ),
+                },
+            }
         };
+        // The branch the merge brings in, whose page diffs what it brought from where it
+        // forked off the target: the review's answer to "what did this merge add".
+        let action = merge.as_ref().map(|_| {
+            let brought = {
+                let entity = entity.clone();
+                banner_action("see-what-brought", "What it brought", Hue::Gray).on_click(
+                    move |_, _, cx| {
+                        let weak = entity.clone();
+                        entity
+                            .update(cx, |this, cx| {
+                                let Some(path) = this.store.read(cx).path(&project) else {
+                                    return;
+                                };
+                                let store_entity = this.store.clone();
+                                let project = project.clone();
+                                cx.spawn(async move |_, cx| {
+                                    let found = backend::run({
+                                        let path = path.clone();
+                                        move || backend::merge_head_branch(&path)
+                                    })
+                                    .await;
+                                    match found {
+                                        Ok(Some(name)) => {
+                                            // The branches page diffs a branch from where it
+                                            // forked off the target: what it brought, in one
+                                            // read, whoever owns the branch.
+                                            store_entity.update(cx, |store, cx| {
+                                                store.show_tab(project, ProjectTab::Branches, cx);
+                                            });
+                                            weak.update(cx, |this, cx| this.focus_branch(name, cx))
+                                                .ok();
+                                        }
+                                        Ok(None) => store_entity.update(cx, |store, cx| {
+                                            store.snack("The merged branch isn't local", cx);
+                                        }),
+                                        Err(err) => store_entity.update(cx, |store, cx| {
+                                            store.snack(
+                                                format!("Couldn't read the merge: {err}"),
+                                                cx,
+                                            );
+                                        }),
+                                    }
+                                })
+                                .detach();
+                            })
+                            .ok();
+                    },
+                )
+            };
+            match action {
+                Some(apply) => h_flex()
+                    .gap(dp(6.))
+                    .child(apply)
+                    .child(brought)
+                    .into_any_element(),
+                None => brought.into_any_element(),
+            }
+        });
         let detail = match (other, conflicted) {
             (0, _) => detail,
             (_, _) if total == 0 => detail,

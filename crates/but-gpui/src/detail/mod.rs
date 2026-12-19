@@ -567,6 +567,8 @@ pub struct Detail {
     _upstream_load: Task<()>,
     /// Each Branches page's branches, the same way, and the filter over them.
     branches: HashMap<ProjectId, branches::Branches>,
+    /// A branch a link asked for before its page's listing landed, to select on arrival.
+    wanted: Option<(ProjectId, FullName)>,
     branch_filter: Entity<TextInput>,
     /// The project page's, over its history.
     target_filter: Entity<TextInput>,
@@ -956,6 +958,7 @@ impl Detail {
             branch_tags_scroll: ScrollHandle::new(),
             _upstream_load: Task::ready(()),
             branches: HashMap::new(),
+            wanted: None,
             branch_filter,
             target_filter,
             branches_scroll: panes::side_list_state(),
@@ -1234,8 +1237,9 @@ impl Detail {
             self.shows = self.store.read(cx).selection.clone();
         }
         // A merge the checkout is in has its review where the changes are: the project's
-        // overview churn can wait until the merge is applied or aborted.
-        if self.yield_to_merge_review(cx) {
+        // overview churn can wait until the merge is applied or aborted. A tab the user
+        // asked for is their own destination: it wins over the review.
+        if tab.is_none() && self.yield_to_merge_review(cx) {
             return;
         }
         // A commit an operation rewrote is still the one being looked at.

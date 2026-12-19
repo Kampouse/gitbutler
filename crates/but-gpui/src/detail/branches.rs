@@ -321,6 +321,19 @@ impl Detail {
                 let previous = this.branches.remove(&project);
                 let branches = Branches::read(project.clone(), seen, all, previous);
                 this.branches.insert(project.clone(), branches);
+                // One asked for from another page, before the listing landed, is the one
+                // selected as it arrives.
+                if let Some((owner, ref_name)) =
+                    this.wanted.clone().filter(|(owner, _)| owner == &project)
+                {
+                    if let Some(branches) = this.branches.get_mut(&project) {
+                        branches.selected = Some(ref_name);
+                        branches.stack = false;
+                        branches.commit = None;
+                        branches.picked.clear();
+                    }
+                    this.wanted = None;
+                }
                 this.load_open_commits(&project, cx);
                 if shown {
                     this.open_waiting(true, cx);
@@ -789,6 +802,24 @@ impl Detail {
         cx: &mut Context<Self>,
     ) {
         self.select_listed(ref_name, false, cx)
+    }
+
+    /// On the branches page, select `ref_name` — where a link from another page lands, as a
+    /// merge review's "what it brought" does. Before the listing has landed, it's remembered,
+    /// and selected as it arrives.
+    pub(super) fn focus_branch(&mut self, ref_name: FullName, cx: &mut Context<Self>) {
+        let Some(project) = self.on_tab(ProjectTab::Branches) else {
+            return;
+        };
+        self.wanted = Some((project.clone(), ref_name.clone()));
+        if let Some(branches) = self.page_branches_mut() {
+            branches.selected = Some(ref_name);
+            branches.stack = false;
+            branches.commit = None;
+            branches.picked.clear();
+            self.load_open_commits(&project, cx);
+            self.show_picked(cx);
+        }
     }
 
     /// Select the caption of the stack whose top branch is `top`.
