@@ -332,6 +332,7 @@ impl Detail {
                         branches.commit = None;
                         branches.picked.clear();
                     }
+                    this.hide_files(true, false, cx);
                     this.wanted = None;
                 }
                 this.load_open_commits(&project, cx);
@@ -820,6 +821,9 @@ impl Detail {
             self.load_open_commits(&project, cx);
             self.show_picked(cx);
         }
+        // The branch's files, which a list page keeps hidden beside its list at first: what
+        // the link came here for.
+        self.hide_files(true, false, cx);
     }
 
     /// Select the caption of the stack whose top branch is `top`.
