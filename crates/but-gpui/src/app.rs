@@ -5213,6 +5213,7 @@ fn tab_label(tab: ProjectTab) -> (Icon, SharedString) {
     match tab {
         ProjectTab::Overview => (Icon::ChartBar, "Overview".into()),
         ProjectTab::Branches => (Icon::Branch, "Branches".into()),
+        ProjectTab::Reviews => (Icon::Ai, "Reviews".into()),
         ProjectTab::History => (Icon::History, "Operations history".into()),
         ProjectTab::Graph => (Icon::Fork, "Graph".into()),
     }

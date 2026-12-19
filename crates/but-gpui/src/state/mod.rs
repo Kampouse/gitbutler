@@ -129,6 +129,8 @@ pub enum ProjectTab {
     Overview,
     /// The branches outside the workspace, to apply or delete.
     Branches,
+    /// The reviews pinned across the branches, to send to the agent or read back.
+    Reviews,
     /// The operation log, to look back at and restore.
     History,
     /// The project's commits drawn as a graph, the workspace's and the history below them.
@@ -137,9 +139,10 @@ pub enum ProjectTab {
 
 impl ProjectTab {
     /// Every tab, in the order they show.
-    pub const ALL: [ProjectTab; 4] = [
+    pub const ALL: [ProjectTab; 5] = [
         ProjectTab::Overview,
         ProjectTab::Branches,
+        ProjectTab::Reviews,
         ProjectTab::History,
         ProjectTab::Graph,
     ];
@@ -1275,6 +1278,7 @@ impl Store {
         let view = match tab {
             ProjectTab::Overview => "project",
             ProjectTab::Branches => "branches",
+            ProjectTab::Reviews => "reviews",
             ProjectTab::History => "history",
             ProjectTab::Graph => "graph",
         };
@@ -1718,8 +1722,13 @@ mod tests {
     fn a_tab_has_the_tab_on_either_side() {
         assert_eq!(
             ProjectTab::Branches.beside(true),
+            Some(ProjectTab::Reviews),
+            "Reviews is right of Branches"
+        );
+        assert_eq!(
+            ProjectTab::Reviews.beside(true),
             Some(ProjectTab::History),
-            "Operations history is right of Branches"
+            "Operations history is right of Reviews"
         );
         assert_eq!(
             ProjectTab::Branches.beside(false),

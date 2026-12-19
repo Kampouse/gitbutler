@@ -113,8 +113,15 @@ impl Detail {
             match selection {
                 Selection::Project(project) => match self.project_tab() {
                     ProjectTab::Overview => self.upstream_crumbs(project, &mut crumbs, cx),
-                    ProjectTab::Branches => {
-                        crumbs.push(("Branches".into(), Some(CrumbTo::OpeningOfTab)));
+                    ProjectTab::Branches | ProjectTab::Reviews => {
+                        crumbs.push((
+                            if self.project_tab() == ProjectTab::Reviews {
+                                "Reviews".into()
+                            } else {
+                                "Branches".into()
+                            },
+                            Some(CrumbTo::OpeningOfTab),
+                        ));
                         self.branches_crumbs(project, &mut crumbs);
                     }
                     ProjectTab::Graph => crumbs.push(("Graph".into(), None)),

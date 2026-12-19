@@ -27,7 +27,7 @@ A `commit`'s `change=` is its change ID, which finds it once it's amended or reb
 
 ## Tabs
 
-`tab=` opens a `project` on `overview`, `branches`, `history` or `graph`. Added to the link above to a `branch` or `upstream`,
+`tab=` opens a `project` on `overview`, `branches`, `reviews`, `history` or `graph`. Added to the link above to a `branch` or `upstream`,
 it opens that page on `changes`, `review` or `brief`.
 
 ## Files

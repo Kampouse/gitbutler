@@ -651,6 +651,7 @@ fn kind_choices(
         SelectionKind::Project => {
             let tabs = [
                 (ProjectTab::Branches, "Branches", Icon::Branch),
+                (ProjectTab::Reviews, "Reviews", Icon::Ai),
                 (ProjectTab::History, "Operations history", Icon::History),
                 (ProjectTab::Graph, "Graph", Icon::Fork),
             ];

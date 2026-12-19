@@ -16,6 +16,7 @@ mod file_tree;
 mod find;
 mod graph;
 mod key_panes;
+use branches::ReviewGroup;
 pub use branches::{ApplyBranch, EditDescription, NewWorktreeFromBranch, ShowOnlyLocalBranches};
 pub use file_list::{MarkResolved, SplitIntoNewCommit, UncommitChanges};
 pub use find::FindInDiff;
@@ -515,6 +516,8 @@ pub struct Detail {
     review_list: ListState,
     /// The project whose Branches page lists only the branches a brief is known of.
     branches_with_brief: Option<ProjectId>,
+    /// The Reviews page's groups, by project: branches that carry pinned comments.
+    reviews: HashMap<ProjectId, Vec<ReviewGroup>>,
     brief: brief::BriefView,
     /// The pull request's side panel, which scrolls apart from its description beside it.
     review_side_scroll: ScrollHandle,
@@ -576,6 +579,7 @@ pub struct Detail {
     target_filter: Entity<TextInput>,
     branches_scroll: ListState,
     _branches_load: Task<()>,
+    _reviews_load: Task<()>,
     /// What's fetched of other machines' branches; see `detail/machine.rs`.
     mesh: machine::MeshFetches,
     _branch_commits_load: Task<()>,
@@ -938,6 +942,7 @@ impl Detail {
             review_list: ListState::new(0, ListAlignment::Top, fixed(200.)),
             brief: brief::BriefView::new(),
             branches_with_brief: None,
+            reviews: HashMap::new(),
             review_side_scroll: ScrollHandle::new(),
             review_width: [(); 2].map(|_| Rc::new(Cell::new(pull_request::TWO_COLUMNS))),
             target_message_height: Rc::new(Cell::new(0.)),
@@ -968,6 +973,7 @@ impl Detail {
             target_filter,
             branches_scroll: panes::side_list_state(),
             _branches_load: Task::ready(()),
+            _reviews_load: Task::ready(()),
             mesh: machine::MeshFetches::default(),
             _branch_commits_load: Task::ready(()),
             _hermes_load: Task::ready(()),
@@ -1163,7 +1169,7 @@ impl Detail {
                     self.pick_opening(&project, cx)
                 }
             }
-            ProjectTab::Branches => {
+            ProjectTab::Branches | ProjectTab::Reviews => {
                 self.close_opened_branch(cx);
             }
             ProjectTab::History => self.pick_newest_operation(cx),
@@ -1638,7 +1644,7 @@ impl Detail {
                 ProjectTab::Overview if self.editing(project, cx).is_some() => return None,
                 ProjectTab::Overview => self.upstream_source(project, cx)?,
                 ProjectTab::History => self.history_source(project)?,
-                ProjectTab::Branches => self.branches_source(project)?,
+                ProjectTab::Branches | ProjectTab::Reviews => self.branches_source(project)?,
                 ProjectTab::Graph => DiffSource::Commit(self.graph_commit()?),
             },
             Selection::Checkout(..) | Selection::Pending(..) => return None,
@@ -1702,7 +1708,9 @@ impl Detail {
         match self.selection() {
             Some(Selection::Project(project)) => match self.project_tab() {
                 ProjectTab::History => self.load_history(&project, false, cx),
-                ProjectTab::Branches => self.load_branches(&project, force, cx),
+                ProjectTab::Branches | ProjectTab::Reviews => {
+                    self.load_branches(&project, force, cx)
+                }
                 ProjectTab::Overview => self.load_upstream(&project, false, force, cx),
                 ProjectTab::Graph => {}
             },
@@ -2415,7 +2423,7 @@ impl Detail {
         }
         match self.selection()? {
             Selection::Project(project) => match self.project_tab() {
-                ProjectTab::Branches => self.branches_page_menu(&project, cx),
+                ProjectTab::Branches | ProjectTab::Reviews => self.branches_page_menu(&project, cx),
                 ProjectTab::History => self.operation_page_menu(&project, cx),
                 ProjectTab::Overview => self.target_page_menu(&project, cx),
                 ProjectTab::Graph => None,
@@ -3880,7 +3888,9 @@ impl Detail {
                 // selected operation's header under the project's.
                 let shows = match self.project_tab() {
                     ProjectTab::Overview => self.showing_target_commit(&project, cx),
-                    ProjectTab::Branches => self.selected_other_branch(&project).is_some(),
+                    ProjectTab::Branches | ProjectTab::Reviews => {
+                        self.selected_other_branch(&project).is_some()
+                    }
                     ProjectTab::History | ProjectTab::Graph => false,
                 };
                 let message = match shows && self.list_header_shown(&project, cx) {
@@ -3889,7 +3899,7 @@ impl Detail {
                 };
                 let height = self.project_header_height.get();
                 match self.project_tab() {
-                    ProjectTab::Overview | ProjectTab::Branches => {
+                    ProjectTab::Overview | ProjectTab::Branches | ProjectTab::Reviews => {
                         height + message + self.list_tabs_height(cx)
                     }
                     ProjectTab::History if self.selected_operation(&project).is_some() => {
@@ -4093,10 +4103,10 @@ impl Detail {
             // An opened branch: its header, its files and its pull request, as a merge on the
             // project's page has them, and a commit of it picked shows its message, as a merge's
             // does.
-            ProjectTab::Branches if self.showing_branches_overview() => {
+            ProjectTab::Branches | ProjectTab::Reviews if self.showing_branches_overview() => {
                 Some(self.render_branches_overview(project, theme, cx))
             }
-            ProjectTab::Branches => {
+            ProjectTab::Branches | ProjectTab::Reviews => {
                 let header = match self.picked_branch_commit(project) {
                     _ if !self.list_header_shown(project, cx) => None,
                     Some(commit) => Some(self.render_target_message(commit, theme, cx)),
@@ -4197,7 +4207,7 @@ impl Render for Detail {
                         self.render_mesh_side(project, id, pick, &theme, window, cx)
                     }
                     Selection::Project(project) => match self.project_tab() {
-                        ProjectTab::Branches => {
+                        ProjectTab::Branches | ProjectTab::Reviews => {
                             self.render_branches_side(project, &theme, window, cx)
                         }
                         ProjectTab::History => {

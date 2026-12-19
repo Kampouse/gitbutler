@@ -560,7 +560,7 @@ impl Detail {
                 self.open_merge(&project, seen.pull, seen.id, cx)
                     || (read && !self.read_back_to(&project, seen.time, cx))
             }
-            ProjectTab::Branches => {
+            ProjectTab::Branches | ProjectTab::Reviews => {
                 let seen_branch = (seen.branch.as_deref()).and_then(|b| FullName::try_from(b).ok());
                 let listed = (seen_branch.as_ref())
                     .and_then(|branch| self.listed_branch(&project, branch))

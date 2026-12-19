@@ -2006,6 +2006,7 @@ impl Detail {
             let (id, glyph, label) = match to {
                 ProjectTab::Overview => ("tab-overview", Icon::ChartBar, "Overview"),
                 ProjectTab::Branches => ("tab-branches", Icon::Branch, "Branches"),
+                ProjectTab::Reviews => ("tab-reviews", Icon::Ai, "Reviews"),
                 ProjectTab::History => ("tab-history", Icon::History, "Operations history"),
                 ProjectTab::Graph => ("tab-graph", Icon::Fork, "Graph"),
             };

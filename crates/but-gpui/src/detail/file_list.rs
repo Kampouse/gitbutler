@@ -679,7 +679,7 @@ impl Detail {
 
     /// A card for a comment pinned to a file, in the list under the file's row: who said
     /// what, in the app's own tone.
-    fn comment_card(comment: &backend::ReviewComment, theme: &Theme) -> AnyElement {
+    pub(crate) fn comment_card(comment: &backend::ReviewComment, theme: &Theme) -> AnyElement {
         let where_ = match (comment.line, comment.end) {
             (Some(line), Some(end)) if end > line => format!(" · lines {line}-{end}"),
             (Some(line), _) => format!(" · line {line}"),

@@ -54,6 +54,18 @@ use crate::ui::{
 };
 use crate::ui::{MetaPartTone, meta_part};
 
+/// One branch's review on the Reviews page: the comments pinned at its tip, which the
+/// agent reads as its checklist or in place of a fresh read.
+#[derive(Debug, Clone)]
+pub(super) struct ReviewGroup {
+    /// The branch's short name, for the group's header.
+    pub branch: String,
+    pub ref_name: FullName,
+    /// Where the notes were read, so Submit and Start send what's shown.
+    pub tip: String,
+    pub comments: Vec<crate::backend::ReviewComment>,
+}
+
 pub(super) struct Branches {
     project: ProjectId,
     /// The project's branches when the list loaded; a reload that changes none of them
@@ -321,6 +333,10 @@ impl Detail {
                 let previous = this.branches.remove(&project);
                 let branches = Branches::read(project.clone(), seen, all, previous);
                 this.branches.insert(project.clone(), branches);
+                // The Reviews page reads the notes over the fresh list.
+                if this.project_tab() == ProjectTab::Reviews && shown {
+                    this.load_reviews(&project, cx);
+                }
                 // One asked for from another page, before the listing landed, is the one
                 // selected as it arrives.
                 if let Some((_owner, ref_name)) =
@@ -1108,6 +1124,162 @@ impl Detail {
         self.start_agent_review(project, ref_name, tip, window, cx);
     }
 
+    /// Read every branch's pinned comments for the Reviews page, in the background,
+    /// then show what carries any.
+    pub(super) fn load_reviews(&mut self, project: &ProjectId, cx: &mut Context<Self>) {
+        let Some(path) = self.store.read(cx).path(project) else {
+            return;
+        };
+        let Some(branches) = self.branches_for(project) else {
+            return;
+        };
+        let list: Vec<(String, FullName, String)> = (branches.list.iter())
+            .map(|branch| {
+                (
+                    branch.name.clone(),
+                    branch.ref_name.clone(),
+                    branch.tip.0.to_string(),
+                )
+            })
+            .collect();
+        let project = project.clone();
+        self._reviews_load = cx.spawn(async move |this, cx| {
+            let groups = crate::backend::run(move || {
+                Ok(list
+                    .into_iter()
+                    .filter_map(|(name, ref_name, tip)| {
+                        let comments = crate::backend::review_notes(&path, &tip);
+                        if comments.is_empty() {
+                            None
+                        } else {
+                            Some(ReviewGroup {
+                                branch: name,
+                                ref_name,
+                                tip,
+                                comments,
+                            })
+                        }
+                    })
+                    .collect::<Vec<_>>())
+            })
+            .await;
+            let groups = groups.unwrap_or_else(|err| {
+                tracing::warn!(%err, "couldn't read the branches' reviews");
+                Vec::new()
+            });
+            this.update(cx, |this, cx| {
+                this.reviews.insert(project, groups);
+                cx.notify();
+            })
+            .ok();
+        });
+    }
+
+    /// The Reviews page: a group per branch that carries comments, its cards under its
+    /// header, and the sends right there — the agent is one poke away, per branch.
+    fn render_reviews_page(
+        &self,
+        project: &ProjectId,
+        branches: &Branches,
+        theme: &Theme,
+        _: &Window,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let Some(groups) = self.reviews.get(project) else {
+            // The branches are in; the notes are still being read.
+            return loading_state("Reading the branches' reviews…", theme, cx);
+        };
+        let project = project.clone();
+        let col = v_flex().size_full().track_focus(&self.side_focus);
+        if groups.is_empty() {
+            let unreviewed = branches.list.len();
+            return list_empty(
+                Illustration::Papers,
+                "No reviews yet".to_owned(),
+                format!(
+                    "Comment on a branch's files, then Submit review to Hermes. \
+                     {unreviewed} branches carry none."
+                ),
+                theme,
+                cx,
+            );
+        }
+        let mut col = col;
+        for group in groups {
+            let open = group.comments.iter().filter(|note| !note.resolved).count();
+            let ref_name = group.ref_name.clone();
+            let tip = group.tip.clone();
+            let branch_name = group.branch.clone();
+            let header = h_flex()
+                .items_center()
+                .gap_2()
+                .px_2()
+                .py_1p5()
+                .child(div().flex_1().text_color(theme.foreground).child(format!(
+                    "{branch_name} · {} comment{} · {open} open",
+                    group.comments.len(),
+                    if group.comments.len() == 1 { "" } else { "s" }
+                )))
+                .child(
+                    button("start-agent-review", "Start agent review")
+                        .icon(Icon::Ai)
+                        .small()
+                        .on_click(cx.listener({
+                            let project = project.clone();
+                            let ref_name = ref_name.clone();
+                            let tip = tip.clone();
+                            move |this, _, window, cx| {
+                                this.start_agent_review(
+                                    &project,
+                                    &ref_name,
+                                    tip.clone(),
+                                    window,
+                                    cx,
+                                )
+                            }
+                        })),
+                )
+                .child(
+                    button("submit-review", "Submit")
+                        .icon(Icon::ArrowUpRight)
+                        .small()
+                        .on_click(cx.listener({
+                            let project = project.clone();
+                            let ref_name = ref_name.clone();
+                            let tip = tip.clone();
+                            move |this, _, window, cx| {
+                                this.submit_review(&project, &ref_name, tip.clone(), window, cx)
+                            }
+                        })),
+                )
+                .child(
+                    button("copy-review", "Copy")
+                        .icon(Icon::Copy)
+                        .small()
+                        .on_click(cx.listener({
+                            let comments = group.comments.clone();
+                            let branch_name = branch_name.clone();
+                            move |this, _, _, cx| {
+                                let markdown = crate::backend::review_markdown(&comments);
+                                crate::clipboard::copy_saying(
+                                    &this.store,
+                                    markdown,
+                                    format!("Copied {branch_name}'s review as markdown"),
+                                    cx,
+                                );
+                            }
+                        })),
+                );
+            col = col.child(header).children(
+                group
+                    .comments
+                    .iter()
+                    .map(|note| Self::comment_card(note, theme)),
+            );
+        }
+        col.into_any_element()
+    }
+
     /// Point the agent at this branch whole: whatever comments are pinned stay its
     /// checklist, and with none it reads the branch's contribution fresh. One poke,
     /// the review comes back to Jean's chat.
@@ -1611,6 +1783,9 @@ impl Detail {
         if let Some(err) = &branches.failed {
             let title = "Couldn't list the branches".to_owned();
             return list_empty(Illustration::Papers, title, error_summary(err), theme, cx);
+        }
+        if self.project_tab() == ProjectTab::Reviews {
+            return self.render_reviews_page(project, branches, theme, window, cx);
         }
         let filters = self.branch_filters(project, branches, window, cx);
         let rows = self.branch_rows(branches, cx);

@@ -57,7 +57,9 @@ impl Detail {
                 .review
                 .as_ref(),
             Selection::Project(project) => match self.project_tab() {
-                ProjectTab::Branches => self.selected_other_branch(project)?.review.as_ref(),
+                ProjectTab::Branches | ProjectTab::Reviews => {
+                    self.selected_other_branch(project)?.review.as_ref()
+                }
                 ProjectTab::Overview if self.showing_target_commit(project, cx) => {
                     self.selected_target_commit(project)?.review.as_ref()
                 }

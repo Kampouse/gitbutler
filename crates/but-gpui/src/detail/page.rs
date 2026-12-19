@@ -455,7 +455,7 @@ impl PageState {
                     side: SideState::default(),
                     list: None,
                 },
-                ProjectTab::Branches => PageState::Branches {
+                ProjectTab::Branches | ProjectTab::Reviews => PageState::Branches {
                     files: FilesState::default(),
                     review: ReviewState::default(),
                     side: SideState::default(),
