@@ -373,39 +373,19 @@ pub fn github_compare_url(path: &Path, branch: &FullName) -> Option<String> {
 
 /// Where this app hands a finished review to Hermes, which starts the pass and reports
 /// back to Jean's chat, so he never leaves the app to be heard.
-const HERMES_REVIEW_WEBHOOK: &str = "http://127.0.0.1:8644/webhooks/but-review";
+pub(crate) const HERMES_REVIEW_WEBHOOK: &str = "http://127.0.0.1:8644/webhooks/but-review";
 
 /// The gateway runs on the machine the agent does, so another machine's app names it in
 /// this file. Without the file, this machine's gateway.
-fn hermes_webhook_url() -> String {
+pub(crate) fn hermes_webhook_url() -> String {
     let home = std::env::var("HOME").unwrap_or_default();
     std::fs::read_to_string(format!("{home}/.config/but-review/webhook-url"))
         .map(|url| url.trim().to_owned())
         .unwrap_or_else(|_| HERMES_REVIEW_WEBHOOK.to_owned())
 }
 
-/// Put the review where the agent can see it: the branch and its pinned notes pushed to
-/// origin. Git leaves notes behind on push by default, and the agent reads them from its
-/// own clone, so what stays on this machine only never gets reviewed.
-fn push_review(path: &Path, branch: &str) -> Result<()> {
-    let short = branch.strip_prefix("refs/heads/").unwrap_or(branch);
-    let output = std::process::Command::new("git")
-        .args([
-            "push",
-            "origin",
-            "refs/notes/but-review",
-            &format!("refs/heads/{short}"),
-        ])
-        .current_dir(path)
-        .output()?;
-    if !output.status.success() {
-        anyhow::bail!("{}", String::from_utf8_lossy(&output.stderr).trim());
-    }
-    Ok(())
-}
-
 /// Where the gateway keeps the secret this webhook signs with, as the app reads it.
-fn hermes_webhook_secret() -> Result<String> {
+pub(crate) fn hermes_webhook_secret() -> Result<String> {
     let home = std::env::var("HOME").context("no home directory")?;
     Ok(
         std::fs::read_to_string(format!("{home}/.config/but-review/webhook-secret"))?
@@ -415,8 +395,11 @@ fn hermes_webhook_secret() -> Result<String> {
 }
 
 /// Tell Hermes that `branch` at `tip` has `count` pinned review comments waiting, so the
-/// agent's pass starts without Jean having to say so anywhere else. Signed the way the
-/// gateway's webhook adapter checks: HMAC-SHA256 over the raw body, `sha256=` prefixed.
+/// agent's pass starts without Jean having to say so anywhere else. The loop stays local:
+/// the agent reads the pinned notes and writes its report in the app's own git directory,
+/// which `path` names, so nothing pushes anywhere. A GitHub name goes along when there is
+/// one, for the agent's reading. Signed the way the gateway's webhook adapter checks:
+/// HMAC-SHA256 over the raw body, `sha256=` prefixed.
 pub fn hermes_submit(
     path: &Path,
     branch: &str,
@@ -429,24 +412,88 @@ pub fn hermes_submit(
     let url = repo
         .find_remote("origin")
         .ok()
-        .and_then(|remote| remote.url().ok().map(str::to_owned))
-        .context("no origin to name the repo by")?;
-    let (owner, repository) = github_repo(&url).context("origin isn't a GitHub remote")?;
+        .and_then(|remote| remote.url().ok().map(str::to_owned));
+    let repo_name = url
+        .as_deref()
+        .and_then(github_repo)
+        .map(|(owner, repository)| format!("{owner}/{repository}"))
+        .unwrap_or_else(|| {
+            path.file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "repo".into())
+        });
     let body = serde_json::json!({
         "event_type": event,
-        "repo": format!("{owner}/{repository}"),
+        "repo": repo_name,
+        "path": path,
         "branch": branch,
         "tip": tip,
         "count": count,
         "open": open,
     })
     .to_string();
-    push_review(path, branch)?;
     hermes_post(&hermes_webhook_url(), &hermes_webhook_secret()?, body)
 }
 
+/// The URL stored for the review loop, if one is: `None` is the default gateway. The
+/// settings page reads this, so its field can show what's in force.
+pub(crate) fn review_webhook_url_stored() -> Option<String> {
+    let home = std::env::var("HOME").ok()?;
+    std::fs::read_to_string(format!("{home}/.config/but-review/webhook-url"))
+        .ok()
+        .map(|url| url.trim().to_owned())
+}
+
+/// The shared secret stored for the review loop, if one is.
+pub(crate) fn review_webhook_secret_stored() -> Option<String> {
+    let home = std::env::var("HOME").ok()?;
+    std::fs::read_to_string(format!("{home}/.config/but-review/webhook-secret"))
+        .ok()
+        .map(|secret| secret.trim().to_owned())
+}
+
+/// Store the review loop's URL: `None` drops the file, which brings the default back.
+pub(crate) fn set_review_webhook_url(url: Option<&str>) -> Result<()> {
+    let home = std::env::var("HOME").context("no home directory")?;
+    let dir = format!("{home}/.config/but-review");
+    std::fs::create_dir_all(&dir)?;
+    let path = format!("{dir}/webhook-url");
+    match url {
+        Some(url) => std::fs::write(&path, url.trim())?,
+        None => std::fs::remove_file(&path).or_else(|err| {
+            (err.kind() == std::io::ErrorKind::NotFound)
+                .then_some(())
+                .ok_or(err)
+        })?,
+    }
+    Ok(())
+}
+
+/// Store the review loop's shared secret, readable by its owner only.
+pub(crate) fn set_review_webhook_secret(secret: &str) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let home = std::env::var("HOME").context("no home directory")?;
+    let dir = format!("{home}/.config/but-review");
+    std::fs::create_dir_all(&dir)?;
+    let path = format!("{dir}/webhook-secret");
+    std::fs::write(&path, secret.trim())?;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+    Ok(())
+}
+
+/// Probe the review loop's wiring: a signed POST of an event the gateway has no route for,
+/// so it answers without starting anything. Transport and signature are what's tested.
+pub(crate) fn review_test_ping() -> Result<()> {
+    let body = r#"{"event_type":"review_test"}"#;
+    hermes_post(
+        &hermes_webhook_url(),
+        &hermes_webhook_secret()?,
+        body.to_owned(),
+    )
+}
+
 /// The signed POST itself, so tests can point it at their own listener.
-fn hermes_post(url: &str, secret: &str, body: String) -> Result<()> {
+pub(crate) fn hermes_post(url: &str, secret: &str, body: String) -> Result<()> {
     let mut mac = hmac::Hmac::<Sha256>::new_from_slice(secret.as_bytes())?;
     mac.update(body.as_bytes());
     let signature: String = (mac.finalize().into_bytes().iter())
