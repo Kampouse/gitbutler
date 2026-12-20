@@ -14,7 +14,7 @@ use crate::backend::upstream::{self, ACTIVITY_DAYS};
 use crate::detail::Detail;
 use crate::detail::panes::{and_more, clear_button, grouped, overview_page, overview_sections};
 use crate::detail::upstream::noon;
-use crate::state::{BranchStatus, ProjectId, Selection};
+use crate::state::{BranchStatus, ProjectId, ProjectTab, Selection};
 use crate::theme::Theme;
 use crate::ui::Text;
 use crate::ui::person::author_avatar;
@@ -135,6 +135,9 @@ impl Detail {
         let Some(branches) = self.branches_for(project) else {
             return div().flex_1().into_any_element();
         };
+        if self.project_tab() == ProjectTab::Reviews {
+            return self.render_reviews_page(project, branches, theme, cx);
+        }
         let today = upstream::day_of(crate::ui::now());
         // The applied ones too, as the filters keep them, as they're under way as much.
         let shown = self.kept_in(branches, &branches.list, None, cx).into_iter();

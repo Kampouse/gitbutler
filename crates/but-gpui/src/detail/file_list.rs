@@ -685,15 +685,17 @@ impl Detail {
             (Some(line), _) => format!(" · line {line}"),
             _ => String::new(),
         };
+        // A row like the lists around it: flat, the next row divided by a hairline.
         let mut card = div()
-            .px_2()
-            .py_1()
+            .pl(dp(10.))
+            .pr(dp(12.))
+            .py(dp(6.))
             .ml_2()
-            .rounded_sm()
-            .bg(theme.border_subtle)
             .flex()
             .flex_col()
-            .gap_0p5();
+            .gap_0p5()
+            .border_b_1()
+            .border_color(theme.border);
         if comment.reply_to.is_some() {
             card = card.ml_6();
         }

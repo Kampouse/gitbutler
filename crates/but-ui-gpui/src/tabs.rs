@@ -78,9 +78,10 @@ impl RenderOnce for Tabs {
         let inset_dp = inset(theme);
         let inset = dp(inset_dp).to_pixels(window.rem_size());
         let top = dp(theme.sizes.control + 6.);
+        // Without the keys the bar still has to read: a 10% veil on it is a bar in name only.
         let ink = match self.solid {
             true => theme.inverse,
-            false => theme.selected_inactive,
+            false => theme.input,
         };
         let selected = self.tabs.iter().position(|(_, on)| *on);
         let (now, still) = (clock::now(), cx.reduce_motion());

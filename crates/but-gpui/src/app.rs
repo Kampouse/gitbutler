@@ -1850,7 +1850,7 @@ impl AppView {
     }
 
     /// The detail of `tile`'s page, while it shows one rather than a terminal.
-    fn tile_detail(&self, tile: &Tile, cx: &App) -> Option<Entity<Detail>> {
+    pub(crate) fn tile_detail(&self, tile: &Tile, cx: &App) -> Option<Entity<Detail>> {
         match tile {
             Tile::Home => self
                 .shown_terminal(cx)

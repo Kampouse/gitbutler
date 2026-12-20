@@ -384,6 +384,9 @@ pub(super) enum PageState {
         review: ReviewState,
         side: SideState,
         list: Option<Branches>,
+        /// The Branches state serves two tabs: the branch list, and the Reviews page over
+        /// the same model. Which one was asked for reads back through here.
+        reviews: bool,
     },
     /// The operation log, and the diff of the operation picked, with the kinds of operation it
     /// leaves out.
@@ -460,6 +463,7 @@ impl PageState {
                     review: ReviewState::default(),
                     side: SideState::default(),
                     list: None,
+                    reviews: tab == ProjectTab::Reviews,
                 },
                 ProjectTab::History => PageState::History {
                     files: FilesState::default(),
@@ -484,7 +488,10 @@ impl PageState {
     pub(super) fn project_tab(&self) -> Option<ProjectTab> {
         match self {
             PageState::Project { .. } => Some(ProjectTab::Overview),
-            PageState::Branches { .. } => Some(ProjectTab::Branches),
+            PageState::Branches { reviews, .. } => Some(match reviews {
+                true => ProjectTab::Reviews,
+                false => ProjectTab::Branches,
+            }),
             PageState::History { .. } => Some(ProjectTab::History),
             PageState::Graph { .. } => Some(ProjectTab::Graph),
             PageState::Changes { .. }

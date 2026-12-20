@@ -306,7 +306,9 @@ impl Detail {
             let result = backend::run(move || branches::all_branches(&path)).await;
             this.update(cx, |this, cx| {
                 // When read for the project page's count, that page stays as it is.
-                let shown = this.on_tab(ProjectTab::Branches).as_ref() == Some(&project);
+                let shown = [ProjectTab::Branches, ProjectTab::Reviews]
+                    .iter()
+                    .any(|tab| this.on_tab(*tab).as_ref() == Some(&project));
                 let mut all = match result {
                     Ok(all) => all,
                     // Said in place of the list, which comes back as it was once a read on a
@@ -1182,7 +1184,6 @@ impl Detail {
         project: &ProjectId,
         branches: &Branches,
         theme: &Theme,
-        _: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
         let Some(groups) = self.reviews.get(project) else {
@@ -1270,12 +1271,21 @@ impl Detail {
                             }
                         })),
                 );
-            col = col.child(header).children(
-                group
-                    .comments
-                    .iter()
-                    .map(|note| Self::comment_card(note, theme)),
-            );
+            col = col
+                .child(header)
+                .children(group.comments.iter().enumerate().map(|(ix, note)| {
+                    // A card opens the branch's diff, where the file it names lives.
+                    let ref_name = ref_name.clone();
+                    div()
+                        .id(("review-card", ix))
+                        .cursor_pointer()
+                        .hover(|card| card.bg(theme.border_subtle))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.show_tab(ProjectTab::Branches, window, cx);
+                            this.focus_branch(ref_name.clone(), cx);
+                        }))
+                        .child(Self::comment_card(note, theme))
+                }));
         }
         col.into_any_element()
     }
@@ -1785,7 +1795,7 @@ impl Detail {
             return list_empty(Illustration::Papers, title, error_summary(err), theme, cx);
         }
         if self.project_tab() == ProjectTab::Reviews {
-            return self.render_reviews_page(project, branches, theme, window, cx);
+            return self.render_reviews_page(project, branches, theme, cx);
         }
         let filters = self.branch_filters(project, branches, window, cx);
         let rows = self.branch_rows(branches, cx);
