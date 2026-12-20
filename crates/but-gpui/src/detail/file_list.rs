@@ -1969,8 +1969,14 @@ impl Detail {
                             },
                             move |store, _done, cx| {
                                 store.snack(format!("Comment pinned on {file}"), cx);
-                                detail.update(cx, |detail, cx| {
-                                    detail.load_comments(&reload, cx)
+                                // This runs while the store is being updated, and loading
+                                // comments reads it back.
+                                cx.defer(move |cx| {
+                                    detail
+                                        .update(cx, |detail, cx| {
+                                            detail.load_comments(&reload, cx)
+                                        })
+                                        .ok();
                                 });
                             },
                             cx,
