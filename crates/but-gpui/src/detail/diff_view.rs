@@ -712,6 +712,11 @@ impl Detail {
 
     fn render_diff(&self, window: &Window, theme: &Theme, cx: &Context<Self>) -> AnyElement {
         let ground = || div().flex_1().min_w_0().h_full().bg(theme.background);
+        // Reviews' picked issue: its words and buttons are this pane's whole show,
+        // where another page's diff would be.
+        if let Some(pane) = self.reviews_pane(theme, cx) {
+            return pane;
+        }
         if let Some(err) = &self.diff_error {
             let message = empty_state(
                 Some(Illustration::Papers),

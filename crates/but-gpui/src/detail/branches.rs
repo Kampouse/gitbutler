@@ -72,14 +72,12 @@ pub(super) struct ReviewGroup {
     pub comments: Vec<crate::backend::ReviewComment>,
 }
 
-/// Where a comment card sits: its group and its place in the note, the id that
-/// keys its elements, and where a resolve acts — the branch's diff view pins the
-/// branch's tip; none lets the click look the page's anchor up.
+/// Where a comment card sits: its group and its place in the note, and the id that
+/// keys its elements. A resolve's place the detail pane looks up itself.
 struct CardSpot<'a> {
     group: &'a ReviewGroup,
     ix: usize,
     id: usize,
-    anchor_sha: Option<String>,
 }
 
 /// A branch's read-only diff: the tip it was read at, then the files.
@@ -1482,46 +1480,46 @@ impl Detail {
         // A branch picked: its contribution read-only, the comments pinned at their
         // lines. Nothing picked: one timeline of everything said.
         if let Some(filter) = self.reviews_filter.clone() {
-            let Some(group) = groups.iter().find(|group| group.branch == filter) else {
-                return self.reviews_scrolled(col);
-            };
-            match self
-                .reviews_diffs
-                .get(&project)
-                .and_then(|by_branch| by_branch.get(&filter))
-                .filter(|(read_at, _)| *read_at == group.tip)
-            {
-                Some((_, files)) => {
-                    col = col.child(self.reviews_diff_column(group, files, &project, theme, cx));
-                }
-                None => {
-                    col = col.child(
-                        div()
-                            .px_2()
-                            .py_1p5()
-                            .text_color(theme.muted_foreground)
-                            .child(format!("Reading {}'s diff…", group.branch)),
-                    );
+            if let Some(group) = groups.iter().find(|group| group.branch == filter) {
+                match self
+                    .reviews_diffs
+                    .get(&project)
+                    .and_then(|by_branch| by_branch.get(&filter))
+                    .filter(|(read_at, _)| *read_at == group.tip)
+                {
+                    Some((_, files)) => {
+                        col = col.child(self.reviews_diff_column(group, files, theme, cx));
+                    }
+                    None => {
+                        col = col.child(
+                            div()
+                                .px_2()
+                                .py_1p5()
+                                .text_color(theme.muted_foreground)
+                                .child(format!("Reading {}'s diff…", group.branch)),
+                        );
+                    }
                 }
             }
-            return self.reviews_scrolled(col);
-        }
-        for (flat_ix, (_, ix, note, group)) in flat.iter().enumerate() {
-            if note.resolved && !self.reviews_show_resolved {
-                continue;
+        } else {
+            for (flat_ix, (_, ix, note, group)) in flat.iter().enumerate() {
+                if note.resolved && !self.reviews_show_resolved {
+                    continue;
+                }
+                col = col.child(self.review_card(
+                    CardSpot {
+                        group,
+                        ix: *ix,
+                        id: flat_ix,
+                    },
+                    theme,
+                    cx,
+                ));
             }
-            col = col.child(self.review_card(
-                &project,
-                CardSpot {
-                    group,
-                    ix: *ix,
-                    id: flat_ix,
-                    anchor_sha: None,
-                },
-                theme,
-                cx,
-            ));
         }
+        // One issue picked: its words and buttons open on the page's right, in the
+        // beside region's detail pane (`project_beside` renders it); nothing picked:
+        // the timeline reads the full width.
         self.reviews_scrolled(col)
     }
 
@@ -1668,21 +1666,10 @@ impl Detail {
         cx.notify();
     }
 
-    /// A comment card, clickable to expand in place: Reply, Resolve, and Open in diff
-    /// under it, no tab change.
-    fn review_card(
-        &self,
-        project: &ProjectId,
-        spot: CardSpot<'_>,
-        theme: &Theme,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let CardSpot {
-            group,
-            ix,
-            id,
-            anchor_sha,
-        } = spot;
+    /// A comment card, clickable to select: it washes, and the issue's words and buttons
+    /// open on the page's right, in the detail pane.
+    fn review_card(&self, spot: CardSpot<'_>, theme: &Theme, cx: &Context<Self>) -> AnyElement {
+        let CardSpot { group, ix, id } = spot;
         let Some(note) = group.comments.get(ix) else {
             return div().into_any_element();
         };
@@ -1722,7 +1709,7 @@ impl Detail {
                     .child(group.branch.clone()),
             )
             .child(Self::comment_card(note, theme));
-        let mut card = card
+        let card = card
             .relative()
             .child(row)
             // Where the card stands, for the stepper's order and its scroll.
@@ -1737,92 +1724,235 @@ impl Detail {
                 .absolute()
                 .inset_0(),
             );
-        if expanded {
-            let actions = h_flex()
-                .items_center()
-                .gap_2()
-                .px(dp(10.))
-                .pb(dp(6.))
-                .child(
-                    button(("reply-comment", id), "Reply")
-                        .icon(Icon::Edit)
-                        .small()
-                        .on_click(cx.listener({
-                            let project = project.clone();
-                            let file = note.file.clone();
-                            move |this, _, window, cx| {
-                                this.reviews_expanded = None;
-                                this.comment_on_file(
-                                    &project,
-                                    file.clone(),
-                                    None,
-                                    Some(ix),
-                                    window,
-                                    cx,
-                                );
-                            }
-                        })),
-                )
-                .child(
-                    button(
-                        ("resolve-comment", id),
-                        if note.resolved { "Reopen" } else { "Resolve" },
+        card.into_any_element()
+    }
+
+    /// The issue the page's selection names, resolved against the groups as painted:
+    /// its group, its note's place, and the sha a resolve anchors on when the branch's
+    /// diff is the one showing.
+    pub(super) fn reviews_selected<'a>(
+        &self,
+        groups: &'a [ReviewGroup],
+    ) -> Option<(
+        &'a ReviewGroup,
+        usize,
+        &'a crate::backend::ReviewComment,
+        Option<String>,
+    )> {
+        let (ref_key, ix, at) = self.reviews_expanded.as_ref()?;
+        let group = groups
+            .iter()
+            .find(|group| group.ref_name.as_bstr() == ref_key.as_bytes())?;
+        let note = group.comments.get(*ix).filter(|note| note.at == *at)?;
+        // The branch whose diff the page carries anchors a resolve at its tip; a card
+        // read in the plain timeline has no place of its own to resolve on.
+        let anchored = self
+            .reviews_filter
+            .as_ref()
+            .filter(|filter| filter.as_str() == group.branch)
+            .map(|_| group.tip.clone());
+        Some((group, *ix, note, anchored))
+    }
+
+    /// The Reviews page's detail, when an issue is picked: what the diff pane shows
+    /// instead of a diff. `None` off Reviews or with nothing picked.
+    pub(super) fn reviews_pane(&self, theme: &Theme, cx: &Context<Self>) -> Option<AnyElement> {
+        let project = match self.selection() {
+            Some(Selection::Project(project)) => project,
+            _ => return None,
+        };
+        if self.project_tab() != ProjectTab::Reviews {
+            return None;
+        }
+        let groups = self.reviews.get(&project)?;
+        let (group, ix, note, anchored) = self.reviews_selected(groups)?;
+        Some(
+            div()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .child(self.reviews_detail_pane(&project, (group, ix, note, anchored), theme, cx))
+                .into_any_element(),
+        )
+    }
+
+    /// The picked issue, opened on the page's right: who said it and where it pins,
+    /// the words at size, its replies under it, and the actions a card used to carry.
+    pub(super) fn reviews_detail_pane(
+        &self,
+        project: &ProjectId,
+        picked: (
+            &ReviewGroup,
+            usize,
+            &crate::backend::ReviewComment,
+            Option<String>,
+        ),
+        theme: &Theme,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let (group, ix, note, anchor_sha) = picked;
+        let id = ix;
+        let pins = match note.line {
+            Some(line) => format!("{} · line {line}", note.file),
+            None => format!("{} · whole file", note.file),
+        };
+        let pane = v_flex()
+            .size_full()
+            .child(
+                v_flex()
+                    .px(dp(12.))
+                    .pt(dp(10.))
+                    .pb(dp(8.))
+                    .gap_1()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(group.branch.clone()),
                     )
-                    .icon(if note.resolved {
-                        Icon::Undo
-                    } else {
-                        Icon::Tick
-                    })
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(format!("{} · {}", note.author, pins)),
+                            )
+                            .when(note.resolved, |row| {
+                                row.child(
+                                    div()
+                                        .text_xs()
+                                        .px(dp(6.))
+                                        .py(dp(1.))
+                                        .rounded(dp(4.))
+                                        .bg(theme.primary_wash)
+                                        .text_color(theme.muted_foreground)
+                                        .child("Resolved"),
+                                )
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .px(dp(12.))
+                    .py(dp(8.))
+                    .text_sm()
+                    .child(note.text.clone()),
+            );
+        let replies: Vec<&crate::backend::ReviewComment> = group
+            .comments
+            .iter()
+            .filter(|reply| reply.reply_to == Some(ix))
+            .collect();
+        let pane = if replies.is_empty() {
+            pane
+        } else {
+            let mut list = v_flex().px(dp(12.)).pb(dp(8.)).gap_1();
+            for reply in replies {
+                list = list.child(
+                    v_flex()
+                        .pl(dp(8.))
+                        .border_l_2()
+                        .border_color(theme.border)
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(reply.author.clone()),
+                        )
+                        .child(div().text_sm().child(reply.text.clone())),
+                );
+            }
+            pane.child(list)
+        };
+        let actions = h_flex()
+            .items_center()
+            .gap_2()
+            .px(dp(12.))
+            .pb(dp(10.))
+            .child(
+                button(("reply-comment", id), "Reply")
+                    .icon(Icon::Edit)
                     .small()
                     .on_click(cx.listener({
                         let project = project.clone();
                         let file = note.file.clone();
-                        let line = note.line;
-                        let at = note.at;
-                        let resolve = !note.resolved;
-                        move |this, _, _, cx| {
+                        move |this, _, window, cx| {
                             this.reviews_expanded = None;
-                            let anchor = match anchor_sha.as_ref() {
-                                Some(sha) => this
-                                    .store
-                                    .read(cx)
-                                    .path(&project)
-                                    .map(|path| (path, sha.clone())),
-                                None => this.comment_anchor(&project, cx),
-                            };
-                            let outcome = anchor.map(|(path, sha)| {
-                                crate::backend::resolve_review_note(
-                                    &path, &sha, &file, line, at, resolve,
-                                )
-                            });
-                            match outcome {
-                                Some(Ok(n)) if n > 0 => this.load_reviews(&project, cx),
-                                Some(_) => this.store.update(cx, |store, cx| {
-                                    store.snack("The note moved; refresh and retry", cx)
-                                }),
-                                None => this.store.update(cx, |store, cx| {
-                                    store.snack("No place to resolve it on", cx)
-                                }),
-                            }
+                            this.comment_on_file(
+                                &project,
+                                file.clone(),
+                                None,
+                                Some(ix),
+                                window,
+                                cx,
+                            );
                         }
                     })),
+            )
+            .child(
+                button(
+                    ("resolve-comment", id),
+                    if note.resolved { "Reopen" } else { "Resolve" },
                 )
-                .child(
-                    button(("open-comment", id), "Open in diff")
-                        .icon(Icon::ArrowUpRight)
-                        .small()
-                        .on_click(cx.listener({
-                            let ref_name = group.ref_name.clone();
-                            move |this, _, window, cx| {
-                                this.reviews_expanded = None;
-                                this.show_tab(ProjectTab::Branches, window, cx);
-                                this.focus_branch(ref_name.clone(), cx);
-                            }
-                        })),
-                );
-            card = card.child(actions);
-        }
-        card.into_any_element()
+                .icon(if note.resolved {
+                    Icon::Undo
+                } else {
+                    Icon::Tick
+                })
+                .small()
+                .on_click(cx.listener({
+                    let project = project.clone();
+                    let file = note.file.clone();
+                    let line = note.line;
+                    let at = note.at;
+                    let resolve = !note.resolved;
+                    move |this, _, _, cx| {
+                        this.reviews_expanded = None;
+                        let anchor = match anchor_sha.as_ref() {
+                            Some(sha) => this
+                                .store
+                                .read(cx)
+                                .path(&project)
+                                .map(|path| (path, sha.clone())),
+                            None => this.comment_anchor(&project, cx),
+                        };
+                        let outcome = anchor.map(|(path, sha)| {
+                            crate::backend::resolve_review_note(
+                                &path, &sha, &file, line, at, resolve,
+                            )
+                        });
+                        match outcome {
+                            Some(Ok(n)) if n > 0 => this.load_reviews(&project, cx),
+                            Some(_) => this.store.update(cx, |store, cx| {
+                                store.snack("The note moved; refresh and retry", cx)
+                            }),
+                            None => this.store.update(cx, |store, cx| {
+                                store.snack("No place to resolve it on", cx)
+                            }),
+                        }
+                    }
+                })),
+            )
+            .child(
+                button(("open-comment", id), "Open in diff")
+                    .icon(Icon::ArrowUpRight)
+                    .small()
+                    .on_click(cx.listener({
+                        let ref_name = group.ref_name.clone();
+                        move |this, _, window, cx| {
+                            this.reviews_expanded = None;
+                            this.show_tab(ProjectTab::Branches, window, cx);
+                            this.focus_branch(ref_name.clone(), cx);
+                        }
+                    })),
+            );
+        pane.child(actions).into_any_element()
     }
 
     /// The filtered branch's diff, read-only: its files, hunks, and lines as a reader
@@ -1833,7 +1963,6 @@ impl Detail {
         &self,
         group: &ReviewGroup,
         files: &std::sync::Arc<Vec<FileDiff>>,
-        project: &ProjectId,
         theme: &Theme,
         cx: &Context<Self>,
     ) -> AnyElement {
@@ -1860,19 +1989,7 @@ impl Detail {
                 None => orphans.push(ix),
             }
         }
-        let card = |ix: usize| {
-            self.review_card(
-                project,
-                CardSpot {
-                    group,
-                    ix,
-                    id: ix,
-                    anchor_sha: Some(group.tip.clone()),
-                },
-                theme,
-                cx,
-            )
-        };
+        let card = |ix: usize| self.review_card(CardSpot { group, ix, id: ix }, theme, cx);
         let mut col = v_flex();
         for (f_ix, file) in files.iter().enumerate() {
             let mut header = h_flex()
