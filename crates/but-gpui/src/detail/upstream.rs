@@ -1983,7 +1983,14 @@ impl Detail {
             .child(trigger)
             .child(title_text(entry.project.name.clone()));
         let tabs = self.project_tabs(page, theme, window, cx);
-        self.project_page_header(title, meta, project, tabs, theme)
+        // The Reviews page carries none of the project's state: the path, the fetch and the
+        // applied count serve working the project, not reading its reviews, so on it they
+        // yield the room and the page starts at its tabs.
+        let body = match self.project_tab() {
+            ProjectTab::Reviews => meta_row(theme),
+            _ => meta,
+        };
+        self.project_page_header(title, body, project, tabs, theme)
     }
 
     pub(crate) fn project_tabs_focused(&self, window: &Window) -> bool {
