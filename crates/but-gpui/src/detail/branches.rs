@@ -35,7 +35,10 @@ use crate::app::AppView;
 use crate::app::{CopyBranchName, CopyCommitId, OpenPullRequest};
 use crate::backend::branches::{self, ApplyOutcome, DescribeBranch, OtherBranch};
 use crate::backend::upstream::{self, ACTIVITY_DAYS, TargetCommit};
-use crate::backend::{self, Checkout, CommitId, DiffSource, FullName, ReviewState};
+use crate::backend::{
+    self, ChangeKind, Checkout, CommitId, DiffBody, DiffLine, DiffSource, FileDiff, FullName,
+    ReviewState,
+};
 use crate::clipboard;
 use crate::edits::{BRANCH_ALIASES, CherryPick, Discard};
 use crate::overlays::{MenuItem, has_keys};
@@ -63,8 +66,27 @@ pub(super) struct ReviewGroup {
     pub ref_name: FullName,
     /// Where the notes were read, so Submit and Start send what's shown.
     pub tip: String,
+    /// How many commits it has that its target doesn't, for the diff it shows: the
+    /// branch's whole contribution, fork point to tip.
+    pub ahead: Option<usize>,
     pub comments: Vec<crate::backend::ReviewComment>,
 }
+
+/// Where a comment card sits: its group and its place in the note, the id that
+/// keys its elements, and where a resolve acts — the branch's diff view pins the
+/// branch's tip; none lets the click look the page's anchor up.
+struct CardSpot<'a> {
+    group: &'a ReviewGroup,
+    ix: usize,
+    id: usize,
+    anchor_sha: Option<String>,
+}
+
+/// A branch's read-only diff: the tip it was read at, then the files.
+pub(super) type BranchDiff = (String, std::sync::Arc<Vec<crate::backend::FileDiff>>);
+
+/// The Reviews page's branch diffs, by project, then branch.
+pub(super) type ReviewDiffs = HashMap<ProjectId, HashMap<String, BranchDiff>>;
 
 pub(super) struct Branches {
     project: ProjectId,
@@ -1127,7 +1149,8 @@ impl Detail {
     }
 
     /// Read every branch's pinned comments for the Reviews page, in the background,
-    /// then show what carries any.
+    /// then show what carries any. A branch whose tip moved has its read-only diff
+    /// let go, and the filtered branch's is read again.
     pub(super) fn load_reviews(&mut self, project: &ProjectId, cx: &mut Context<Self>) {
         let Some(path) = self.store.read(cx).path(project) else {
             return;
@@ -1135,12 +1158,13 @@ impl Detail {
         let Some(branches) = self.branches_for(project) else {
             return;
         };
-        let list: Vec<(String, FullName, String)> = (branches.list.iter())
+        let list: Vec<(String, FullName, String, Option<usize>)> = (branches.list.iter())
             .map(|branch| {
                 (
                     branch.name.clone(),
                     branch.ref_name.clone(),
                     branch.tip.0.to_string(),
+                    branch.ahead,
                 )
             })
             .collect();
@@ -1149,7 +1173,7 @@ impl Detail {
             let groups = crate::backend::run(move || {
                 Ok(list
                     .into_iter()
-                    .filter_map(|(name, ref_name, tip)| {
+                    .filter_map(|(name, ref_name, tip, ahead)| {
                         let comments = crate::backend::review_notes(&path, &tip);
                         if comments.is_empty() {
                             None
@@ -1158,6 +1182,7 @@ impl Detail {
                                 branch: name,
                                 ref_name,
                                 tip,
+                                ahead,
                                 comments,
                             })
                         }
@@ -1169,8 +1194,93 @@ impl Detail {
                 tracing::warn!(%err, "couldn't read the branches' reviews");
                 Vec::new()
             });
-            this.update(cx, |this, cx| {
-                this.reviews.insert(project, groups);
+            this.update(cx, move |this, cx| {
+                this.reviews.insert(project.clone(), groups);
+                // A diff read at a tip the branch has left is a diff of a branch that
+                // no longer is.
+                let tips: std::collections::HashMap<&str, &str> = this
+                    .reviews
+                    .get(&project)
+                    .into_iter()
+                    .flatten()
+                    .map(|group| (group.branch.as_str(), group.tip.as_str()))
+                    .collect();
+                if let Some(by_branch) = this.reviews_diffs.get_mut(&project) {
+                    by_branch.retain(|branch, (tip, _)| {
+                        tips.get(branch.as_str())
+                            .is_some_and(|now| *now == tip.as_str())
+                    });
+                }
+                if this.reviews_filter.is_some() {
+                    this.load_reviews_diff(&project, cx);
+                }
+                cx.notify();
+            })
+            .ok();
+        });
+    }
+
+    /// Read the filtered branch's diff for the Reviews page, in the background: its whole
+    /// contribution, fork point to tip, that the page shows read-only with the comments
+    /// pinned at their lines. A branch that has moved on is read again.
+    fn load_reviews_diff(&mut self, project: &ProjectId, cx: &mut Context<Self>) {
+        let Some(filter) = self.reviews_filter.clone() else {
+            return;
+        };
+        let project = project.clone();
+        let Some(path) = self.store.read(cx).path(&project) else {
+            return;
+        };
+        let Some(group) = self
+            .reviews
+            .get(&project)
+            .and_then(|groups| groups.iter().find(|group| group.branch == filter))
+        else {
+            return;
+        };
+        let tip = group.tip.clone();
+        let ahead = group.ahead;
+        if self
+            .reviews_diffs
+            .get(&project)
+            .and_then(|by_branch| by_branch.get(&filter))
+            .is_some_and(|(read_at, _)| *read_at == tip)
+        {
+            return;
+        }
+        let key = (project.clone(), filter.clone());
+        if self.reviews_diff_inflight.as_ref() == Some(&key) {
+            return;
+        }
+        self.reviews_diff_inflight = Some(key);
+        let branch = filter.clone();
+        let tip_at = tip.clone();
+        self._reviews_diff_load = cx.spawn(async move |this, cx| {
+            let files = crate::backend::run(move || -> anyhow::Result<Vec<FileDiff>> {
+                let oid = gix::ObjectId::from_hex(tip.as_bytes())?;
+                backend::load_diff(
+                    &path,
+                    DiffSource::Branch {
+                        tip: CommitId(oid),
+                        ahead,
+                    },
+                    None,
+                    None,
+                    Some(3),
+                    Some(4),
+                )
+            })
+            .await;
+            this.update(cx, move |this, cx| {
+                this.reviews_diff_inflight = None;
+                let files = files.unwrap_or_else(|err| {
+                    tracing::warn!(%err, "couldn't read the branch's diff");
+                    Vec::new()
+                });
+                this.reviews_diffs
+                    .entry(project.clone())
+                    .or_default()
+                    .insert(branch, (tip_at, std::sync::Arc::new(files)));
                 cx.notify();
             })
             .ok();
@@ -1249,6 +1359,7 @@ impl Detail {
                     .selected(active)
                     .on_click(cx.listener({
                         let name = group.branch.clone();
+                        let project = project.clone();
                         move |this, _, _, cx| {
                             this.reviews_filter =
                                 if this.reviews_filter.as_deref() == Some(name.as_str()) {
@@ -1257,6 +1368,7 @@ impl Detail {
                                     Some(name.clone())
                                 };
                             this.reviews_expanded = None;
+                            this.load_reviews_diff(&project, cx);
                             cx.notify();
                         }
                     })),
@@ -1342,128 +1454,332 @@ impl Detail {
             );
         }
 
+        // A branch picked: its contribution read-only, the comments pinned at their
+        // lines. Nothing picked: one timeline of everything said.
+        if let Some(filter) = self.reviews_filter.clone() {
+            let Some(group) = groups.iter().find(|group| group.branch == filter) else {
+                return col.into_any_element();
+            };
+            match self
+                .reviews_diffs
+                .get(&project)
+                .and_then(|by_branch| by_branch.get(&filter))
+                .filter(|(read_at, _)| *read_at == group.tip)
+            {
+                Some((_, files)) => {
+                    col = col.child(self.reviews_diff_column(group, files, &project, theme, cx));
+                }
+                None => {
+                    col = col.child(
+                        div()
+                            .px_2()
+                            .py_1p5()
+                            .text_color(theme.muted_foreground)
+                            .child(format!("Reading {}'s diff…", group.branch)),
+                    );
+                }
+            }
+            return col.into_any_element();
+        }
         for (flat_ix, (_, ix, note, group)) in flat.iter().enumerate() {
             if note.resolved && !self.reviews_show_resolved {
                 continue;
             }
-            if self
-                .reviews_filter
-                .as_ref()
-                .is_some_and(|filter| group.branch != *filter)
-            {
-                continue;
-            }
-            let ref_key = group.ref_name.to_string();
-            let expanded = self.reviews_expanded.as_ref() == Some(&(ref_key.clone(), *ix, note.at));
-            let card = div()
-                .id(("review-card", flat_ix))
-                .cursor_pointer()
-                .hover(|card| card.bg(theme.border_subtle))
-                .on_click(cx.listener({
-                    let ref_key = ref_key.clone();
-                    let ix = *ix;
-                    let at = note.at;
-                    move |this, _, _, cx| {
-                        this.reviews_expanded =
-                            if this.reviews_expanded.as_ref() == Some(&(ref_key.clone(), ix, at)) {
-                                None
-                            } else {
-                                Some((ref_key.clone(), ix, at))
-                            };
-                        cx.notify();
-                    }
-                }));
-            let mut row = div().flex().flex_col();
-            // The branch the comment belongs to, while every branch shows at once.
-            if self.reviews_filter.is_none() {
-                row = row.child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .px(dp(10.))
-                        .pt(dp(2.))
-                        .child(group.branch.clone()),
-                );
-            }
-            let row = row.child(Self::comment_card(note, theme));
-            let mut card = card.child(row);
-            if expanded {
-                let actions = h_flex()
-                    .items_center()
-                    .gap_2()
+            col = col.child(self.review_card(
+                &project,
+                CardSpot {
+                    group,
+                    ix: *ix,
+                    id: flat_ix,
+                    anchor_sha: None,
+                },
+                theme,
+                cx,
+            ));
+        }
+        col.into_any_element()
+    }
+
+    /// A comment card, clickable to expand in place: Reply, Resolve, and Open in diff
+    /// under it, no tab change.
+    fn review_card(
+        &self,
+        project: &ProjectId,
+        spot: CardSpot<'_>,
+        theme: &Theme,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let CardSpot {
+            group,
+            ix,
+            id,
+            anchor_sha,
+        } = spot;
+        let Some(note) = group.comments.get(ix) else {
+            return div().into_any_element();
+        };
+        let ref_key = group.ref_name.to_string();
+        let expanded = self.reviews_expanded.as_ref() == Some(&(ref_key.clone(), ix, note.at));
+        let at = note.at;
+        let card = div()
+            .id(("review-card", id))
+            .cursor_pointer()
+            .hover(|card| card.bg(theme.border_subtle))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.reviews_expanded =
+                    if this.reviews_expanded.as_ref() == Some(&(ref_key.clone(), ix, at)) {
+                        None
+                    } else {
+                        Some((ref_key.clone(), ix, at))
+                    };
+                cx.notify();
+            }));
+        // The branch the comment belongs to, where more than one shows at once.
+        let row = div()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
                     .px(dp(10.))
-                    .pb(dp(6.))
-                    .child(
-                        button(("reply-comment", flat_ix), "Reply")
-                            .icon(Icon::Edit)
-                            .small()
-                            .on_click(cx.listener({
-                                let project = project.clone();
-                                let file = note.file.clone();
-                                let ix = *ix;
-                                move |this, _, window, cx| {
-                                    this.reviews_expanded = None;
-                                    this.comment_on_file(
-                                        &project,
-                                        file.clone(),
-                                        None,
-                                        Some(ix),
-                                        window,
-                                        cx,
-                                    );
-                                }
-                            })),
-                    )
-                    .child(
-                        button(
-                            ("resolve-comment", flat_ix),
-                            if note.resolved { "Reopen" } else { "Resolve" },
-                        )
-                        .icon(if note.resolved {
-                            Icon::Undo
-                        } else {
-                            Icon::Tick
-                        })
+                    .pt(dp(2.))
+                    .child(group.branch.clone()),
+            )
+            .child(Self::comment_card(note, theme));
+        let mut card = card.child(row);
+        if expanded {
+            let actions = h_flex()
+                .items_center()
+                .gap_2()
+                .px(dp(10.))
+                .pb(dp(6.))
+                .child(
+                    button(("reply-comment", id), "Reply")
+                        .icon(Icon::Edit)
                         .small()
                         .on_click(cx.listener({
                             let project = project.clone();
                             let file = note.file.clone();
-                            let line = note.line;
-                            let at = note.at;
-                            let resolve = !note.resolved;
-                            move |this, _, _, cx| {
+                            move |this, _, window, cx| {
                                 this.reviews_expanded = None;
-                                if let Some((path, sha)) = this.comment_anchor(&project, cx) {
-                                    match crate::backend::resolve_review_note(
-                                        &path, &sha, &file, line, at, resolve,
-                                    ) {
-                                        Ok(n) if n > 0 => {
-                                            this.load_reviews(&project, cx);
-                                        }
-                                        _ => this.store.update(cx, |store, cx| {
-                                            store.snack("The note moved; refresh and retry", cx)
-                                        }),
-                                    }
-                                }
+                                this.comment_on_file(
+                                    &project,
+                                    file.clone(),
+                                    None,
+                                    Some(ix),
+                                    window,
+                                    cx,
+                                );
                             }
                         })),
+                )
+                .child(
+                    button(
+                        ("resolve-comment", id),
+                        if note.resolved { "Reopen" } else { "Resolve" },
+                    )
+                    .icon(if note.resolved {
+                        Icon::Undo
+                    } else {
+                        Icon::Tick
+                    })
+                    .small()
+                    .on_click(cx.listener({
+                        let project = project.clone();
+                        let file = note.file.clone();
+                        let line = note.line;
+                        let at = note.at;
+                        let resolve = !note.resolved;
+                        move |this, _, _, cx| {
+                            this.reviews_expanded = None;
+                            let anchor = match anchor_sha.as_ref() {
+                                Some(sha) => this
+                                    .store
+                                    .read(cx)
+                                    .path(&project)
+                                    .map(|path| (path, sha.clone())),
+                                None => this.comment_anchor(&project, cx),
+                            };
+                            let outcome = anchor.map(|(path, sha)| {
+                                crate::backend::resolve_review_note(
+                                    &path, &sha, &file, line, at, resolve,
+                                )
+                            });
+                            match outcome {
+                                Some(Ok(n)) if n > 0 => this.load_reviews(&project, cx),
+                                Some(_) => this.store.update(cx, |store, cx| {
+                                    store.snack("The note moved; refresh and retry", cx)
+                                }),
+                                None => this.store.update(cx, |store, cx| {
+                                    store.snack("No place to resolve it on", cx)
+                                }),
+                            }
+                        }
+                    })),
+                )
+                .child(
+                    button(("open-comment", id), "Open in diff")
+                        .icon(Icon::ArrowUpRight)
+                        .small()
+                        .on_click(cx.listener({
+                            let ref_name = group.ref_name.clone();
+                            move |this, _, window, cx| {
+                                this.reviews_expanded = None;
+                                this.show_tab(ProjectTab::Branches, window, cx);
+                                this.focus_branch(ref_name.clone(), cx);
+                            }
+                        })),
+                );
+            card = card.child(actions);
+        }
+        card.into_any_element()
+    }
+
+    /// The filtered branch's diff, read-only: its files, hunks, and lines as a reader
+    /// reads them, the branch's comments pinned under the lines they speak of. Lines
+    /// are acted on on the Branches page's diff; here a reader judges what the branch
+    /// brings.
+    fn reviews_diff_column(
+        &self,
+        group: &ReviewGroup,
+        files: &std::sync::Arc<Vec<FileDiff>>,
+        project: &ProjectId,
+        theme: &Theme,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let visible: Vec<usize> = (group.comments.iter().enumerate())
+            .filter(|(_, note)| !note.resolved || self.reviews_show_resolved)
+            .map(|(ix, _)| ix)
+            .collect();
+        // The cards bucketed by where they pin, so the diff streams once, in order.
+        let mut top: HashMap<usize, Vec<usize>> = HashMap::new();
+        let mut at_line: HashMap<(usize, usize, usize), Vec<usize>> = HashMap::new();
+        let mut ends: HashMap<usize, Vec<usize>> = HashMap::new();
+        let mut orphans: Vec<usize> = Vec::new();
+        for (ix, place) in comment_placements(&group.comments, &visible, files) {
+            match place {
+                Some((f_ix, Place::Top)) => {
+                    top.entry(f_ix).or_default().push(ix);
+                }
+                Some((f_ix, Place::Line(h_ix, r_ix))) => {
+                    at_line.entry((f_ix, h_ix, r_ix)).or_default().push(ix);
+                }
+                Some((f_ix, Place::End)) => {
+                    ends.entry(f_ix).or_default().push(ix);
+                }
+                None => orphans.push(ix),
+            }
+        }
+        let card = |ix: usize| {
+            self.review_card(
+                project,
+                CardSpot {
+                    group,
+                    ix,
+                    id: ix,
+                    anchor_sha: Some(group.tip.clone()),
+                },
+                theme,
+                cx,
+            )
+        };
+        let mut col = v_flex();
+        for (f_ix, file) in files.iter().enumerate() {
+            let mut header = h_flex()
+                .items_center()
+                .gap_2()
+                .px(dp(10.))
+                .py(dp(6.))
+                .border_b_1()
+                .border_color(theme.border)
+                .child(
+                    div()
+                        .flex_1()
+                        .overflow_x_hidden()
+                        .text_ellipsis()
+                        .child(file.file.path.clone()),
+                );
+            if !matches!(file.file.kind, ChangeKind::Modified) {
+                header = header.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(file.file.kind.word()),
+                );
+            }
+            if let DiffBody::Hunks { added, removed, .. } = &file.body {
+                header = header
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.derived.diff_added)
+                            .child(format!("+{added}")),
                     )
                     .child(
-                        button(("open-comment", flat_ix), "Open in diff")
-                            .icon(Icon::ArrowUpRight)
-                            .small()
-                            .on_click(cx.listener({
-                                let ref_name = group.ref_name.clone();
-                                move |this, _, window, cx| {
-                                    this.reviews_expanded = None;
-                                    this.show_tab(ProjectTab::Branches, window, cx);
-                                    this.focus_branch(ref_name.clone(), cx);
-                                }
-                            })),
+                        div()
+                            .text_xs()
+                            .text_color(theme.derived.diff_removed)
+                            .child(format!("−{removed}")),
                     );
-                card = card.child(actions);
             }
-            col = col.child(card);
+            col = col.child(header);
+            for ix in top.remove(&f_ix).unwrap_or_default() {
+                col = col.child(card(ix));
+            }
+            match &file.body {
+                DiffBody::Hunks { hunks, .. } => {
+                    for (h_ix, hunk) in hunks.iter().enumerate() {
+                        col = col.child(
+                            div()
+                                .px(dp(10.))
+                                .py(dp(2.))
+                                .font_family(theme.diff_font.clone())
+                                .text_off_scale(theme.code_text)
+                                .text_color(theme.muted_foreground)
+                                .bg(theme.border_subtle)
+                                .child(hunk.header.clone()),
+                        );
+                        let rows = hunk.lead.iter().chain(&hunk.lines).chain(&hunk.tail);
+                        for (r_ix, line) in rows.enumerate() {
+                            col = col.child(diff_line_row(line, theme));
+                            for ix in at_line.remove(&(f_ix, h_ix, r_ix)).unwrap_or_default() {
+                                col = col.child(card(ix));
+                            }
+                        }
+                    }
+                }
+                _ => {
+                    col = col.child(
+                        div()
+                            .px(dp(10.))
+                            .py(dp(6.))
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child("Binary — not shown here"),
+                    );
+                }
+            }
+            for ix in ends.remove(&f_ix).unwrap_or_default() {
+                col = col.child(card(ix));
+            }
+        }
+        // A file the branch's diff no longer carries, whose comments still stand.
+        for ix in orphans {
+            let Some(note) = group.comments.get(ix) else {
+                continue;
+            };
+            col = col.child(
+                div()
+                    .px(dp(10.))
+                    .py(dp(6.))
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(format!("{} — not in the diff any more", note.file)),
+            );
+            col = col.child(card(ix));
         }
         col.into_any_element()
     }
@@ -3009,4 +3325,244 @@ fn apply_button(entity: WeakEntity<Detail>) -> crate::ui::Button {
             }))
             .ok();
         })
+}
+
+/// A line as the Reviews page reads it: both numbers, then the text, washed as its
+/// kind says. Read-only — the Branches page's diff is where lines are picked and
+/// answered.
+fn diff_line_row(line: &DiffLine, theme: &Theme) -> AnyElement {
+    let look = crate::ui::diff::look(line.kind, false, theme);
+    let width = crate::ui::diff::digit_width(theme) * 4.;
+    let number = |n: Option<u32>| {
+        div()
+            .w(dp(width))
+            .px_1()
+            .text_off_scale(theme.code_text)
+            .font_family(theme.diff_font.clone())
+            .text_color(look.number)
+            .child(n.map_or(String::new(), |n| n.to_string()))
+    };
+    let mut text = div()
+        .flex_1()
+        .min_w_0()
+        .px_2()
+        .text_off_scale(theme.code_text)
+        .font_family(theme.diff_font.clone())
+        .overflow_x_hidden()
+        .child(line.text.to_string());
+    if let Some(bg) = look.bg {
+        text = text.bg(bg);
+    }
+    h_flex()
+        .overflow_x_hidden()
+        .child(number(line.old))
+        .child(number(line.new))
+        .child(text)
+        .into_any_element()
+}
+
+/// Where a comment pins in a branch's read-only diff, the comment by its index in
+/// `comments`, only the indexes in `shown`: `Some` under the file at `file` — its
+/// header, a rendered line, or the section's end, its line no longer in the diff —
+/// and `None` when the diff doesn't carry the file any more.
+fn comment_placements(
+    comments: &[crate::backend::ReviewComment],
+    shown: &[usize],
+    files: &[FileDiff],
+) -> Vec<(usize, Option<(usize, Place)>)> {
+    let mut placements = Vec::with_capacity(shown.len());
+    for &ix in shown {
+        let Some(note) = comments.get(ix) else {
+            continue;
+        };
+        let Some(f_ix) = files.iter().position(|file| file.file.path == note.file) else {
+            placements.push((ix, None));
+            continue;
+        };
+        let at = match note.line {
+            None => Place::Top,
+            Some(wanted) => {
+                let mut at = Place::End;
+                'search: for (h_ix, hunk) in files
+                    .get(f_ix)
+                    .into_iter()
+                    .flat_map(|file| file.hunks())
+                    .enumerate()
+                {
+                    let rows = hunk.lead.iter().chain(&hunk.lines).chain(&hunk.tail);
+                    for (r_ix, row) in rows.enumerate() {
+                        if row.new == Some(wanted) || (row.new.is_none() && row.old == Some(wanted))
+                        {
+                            at = Place::Line(h_ix, r_ix);
+                            break 'search;
+                        }
+                    }
+                }
+                at
+            }
+        };
+        placements.push((ix, Some((f_ix, at))));
+    }
+    placements
+}
+
+/// Where in a file's rendered section a comment pins.
+#[derive(Debug, PartialEq, Eq)]
+enum Place {
+    /// Under the file's header: a file-level comment.
+    Top,
+    /// Under the row `r_ix` of hunk `h_ix`, the lead counted from the top.
+    Line(usize, usize),
+    /// At the section's end: its line is no longer in the diff.
+    End,
+}
+
+#[cfg(test)]
+mod review_diff_tests {
+    use super::{Place, comment_placements};
+    use crate::backend::{
+        DiffBody, DiffLine, FileChange, FileDiff, Hunk, HunkKey, LineKind, ReviewComment,
+    };
+
+    fn diff_file(
+        path: &str,
+        lead: &[(LineKind, Option<u32>, Option<u32>)],
+        lines: &[(LineKind, Option<u32>, Option<u32>)],
+    ) -> FileDiff {
+        let hunk = Hunk {
+            key: HunkKey(but_core::HunkHeader {
+                old_start: 1,
+                old_lines: 1,
+                new_start: 1,
+                new_lines: 1,
+            }),
+            header: String::new(),
+            patch: "".into(),
+            lines: (lines.iter())
+                .map(|(kind, old, new)| DiffLine::new(*kind, *old, *new, "text"))
+                .collect(),
+            scope: Vec::new(),
+            lead: (lead.iter())
+                .map(|(kind, old, new)| DiffLine::new(*kind, *old, *new, "lead"))
+                .collect(),
+            tail: Vec::new(),
+        };
+        FileDiff {
+            file: FileChange::bare(path),
+            body: DiffBody::Hunks {
+                hunks: vec![hunk],
+                added: 1,
+                removed: 0,
+                widest: [1, 1],
+                conflicts: Vec::new(),
+            },
+            fingerprint: 0,
+            annotated: true,
+            scope_lines: None,
+            drawing: None,
+            made_by: Vec::new(),
+        }
+    }
+
+    fn note(file: &str, line: Option<u32>) -> ReviewComment {
+        let mut note = ReviewComment::bare(file, "says", "Jean", 1);
+        note.line = line;
+        note
+    }
+
+    #[test]
+    fn a_file_level_comment_pins_at_the_header() {
+        let files = [diff_file(
+            "a.rs",
+            &[],
+            &[(LineKind::Context, Some(1), Some(1))],
+        )];
+        let notes = [note("a.rs", None)];
+        assert_eq!(
+            comment_placements(&notes, &[0], &files),
+            vec![(0, Some((0, Place::Top)))]
+        );
+    }
+
+    #[test]
+    fn a_line_comment_pins_at_its_line() {
+        let files = [diff_file(
+            "a.rs",
+            &[],
+            &[
+                (LineKind::Context, Some(1), Some(1)),
+                (LineKind::Added, None, Some(2)),
+                (LineKind::Context, Some(2), Some(3)),
+            ],
+        )];
+        let notes = [note("a.rs", Some(2))];
+        assert_eq!(
+            comment_placements(&notes, &[0], &files),
+            vec![(0, Some((0, Place::Line(0, 1))))]
+        );
+    }
+
+    #[test]
+    fn a_comment_pins_at_a_lead_line() {
+        let files = [diff_file(
+            "a.rs",
+            &[(LineKind::Context, Some(2), Some(3))],
+            &[(LineKind::Added, None, Some(4))],
+        )];
+        let notes = [note("a.rs", Some(3))];
+        assert_eq!(
+            comment_placements(&notes, &[0], &files),
+            vec![(0, Some((0, Place::Line(0, 0))))]
+        );
+    }
+
+    #[test]
+    fn a_removed_line_pins_by_its_old_number() {
+        let files = [diff_file(
+            "a.rs",
+            &[],
+            &[(LineKind::Removed, Some(7), None)],
+        )];
+        let notes = [note("a.rs", Some(7))];
+        assert_eq!(
+            comment_placements(&notes, &[0], &files),
+            vec![(0, Some((0, Place::Line(0, 0))))]
+        );
+    }
+
+    #[test]
+    fn a_line_out_of_the_diff_pins_at_the_end() {
+        let files = [diff_file(
+            "a.rs",
+            &[],
+            &[(LineKind::Context, Some(1), Some(1))],
+        )];
+        let notes = [note("a.rs", Some(99))];
+        assert_eq!(
+            comment_placements(&notes, &[0], &files),
+            vec![(0, Some((0, Place::End)))]
+        );
+    }
+
+    #[test]
+    fn a_file_the_diff_lets_go_is_an_orphan() {
+        let files = [diff_file(
+            "a.rs",
+            &[],
+            &[(LineKind::Context, Some(1), Some(1))],
+        )];
+        let notes = [note("gone.rs", Some(1))];
+        assert_eq!(comment_placements(&notes, &[0], &files), vec![(0, None)]);
+    }
+
+    #[test]
+    fn comments_outside_shown_get_no_place() {
+        let files = [diff_file(
+            "a.rs",
+            &[],
+            &[(LineKind::Context, Some(1), Some(1))],
+        )];
+        let notes = [note("a.rs", None), note("a.rs", Some(1))];
+        assert!(comment_placements(&notes, &[], &files).is_empty());
+    }
 }

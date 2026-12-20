@@ -849,7 +849,7 @@ pub fn note(file: &FileDiff, flat: bool, theme: &Theme) -> AnyElement {
 /// How a line of `kind` looks: its ground, its numbers' ground and colour, its changed words'
 /// ground, and the bar down its edge, which tells an addition from a removal without colour.
 #[derive(Clone)]
-pub(super) struct Look {
+pub(crate) struct Look {
     pub bg: Option<Hsla>,
     pub number: Hsla,
     pub emph: Hsla,
@@ -857,7 +857,7 @@ pub(super) struct Look {
 }
 
 /// With `plain`, a changed line keeps the card's ground.
-pub(super) fn look(kind: LineKind, plain: bool, theme: &Theme) -> Look {
+pub(crate) fn look(kind: LineKind, plain: bool, theme: &Theme) -> Look {
     match kind {
         LineKind::Context => Look {
             bg: None,

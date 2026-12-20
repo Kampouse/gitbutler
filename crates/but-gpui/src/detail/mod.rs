@@ -16,8 +16,8 @@ mod file_tree;
 mod find;
 mod graph;
 mod key_panes;
-use branches::ReviewGroup;
 pub use branches::{ApplyBranch, EditDescription, NewWorktreeFromBranch, ShowOnlyLocalBranches};
+use branches::{ReviewDiffs, ReviewGroup};
 pub use file_list::{MarkResolved, SplitIntoNewCommit, UncommitChanges};
 pub use find::FindInDiff;
 pub use history::RestoreOperation;
@@ -523,6 +523,11 @@ pub struct Detail {
     reviews_filter: Option<String>,
     /// Whether the Reviews page lists resolved comments too; by default they hide.
     reviews_show_resolved: bool,
+    /// The Reviews page's branch diffs, keyed by branch: the tip they were read at, then
+    /// the files. The page shows them read-only — a reader's surface, lines not acted on.
+    reviews_diffs: ReviewDiffs,
+    /// The branch whose diff is being read, so a load doesn't run twice.
+    reviews_diff_inflight: Option<(ProjectId, String)>,
     /// The Reviews page's groups, by project: branches that carry pinned comments.
     reviews: HashMap<ProjectId, Vec<ReviewGroup>>,
     brief: brief::BriefView,
@@ -587,6 +592,8 @@ pub struct Detail {
     branches_scroll: ListState,
     _branches_load: Task<()>,
     _reviews_load: Task<()>,
+    /// The Reviews page's branch diff being read.
+    _reviews_diff_load: Task<()>,
     /// What's fetched of other machines' branches; see `detail/machine.rs`.
     mesh: machine::MeshFetches,
     _branch_commits_load: Task<()>,
@@ -908,6 +915,8 @@ impl Detail {
             reviews_expanded: None,
             reviews_filter: None,
             reviews_show_resolved: false,
+            reviews_diffs: HashMap::new(),
+            reviews_diff_inflight: None,
             _load: Task::ready(()),
             waiting_since: None,
             _waiting: Task::ready(()),
@@ -984,6 +993,7 @@ impl Detail {
             branches_scroll: panes::side_list_state(),
             _branches_load: Task::ready(()),
             _reviews_load: Task::ready(()),
+            _reviews_diff_load: Task::ready(()),
             mesh: machine::MeshFetches::default(),
             _branch_commits_load: Task::ready(()),
             _hermes_load: Task::ready(()),
