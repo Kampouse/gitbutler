@@ -17,6 +17,7 @@ mod launchers;
 mod mesh;
 mod metrics;
 mod project;
+mod review;
 mod themes;
 
 use crate::app::{AppHandle, AppView, SelectNext, SelectPrevious};
@@ -307,6 +308,7 @@ pub struct SettingsView {
     error_reporting: Option<bool>,
     accounts: accounts::Accounts,
     ai: ai::Ai,
+    review: review::Review,
     /// How the last signing test went, while it applies to the project shown.
     signing: Option<Result<(), SharedString>>,
     /// How fetching and then pushing went in the last credentials test of the project shown,
@@ -356,6 +358,7 @@ impl SettingsView {
         let theme_search = cx.new(|cx| TextInput::new("Search themes", false, cx));
         let launchers = Self::launchers(&store, window, cx);
         let ai = ai::Ai::new(window, cx);
+        let review = review::Review::new(window, cx);
         let subscriptions = vec![
             cx.subscribe_in(&search, window, |this, search, event, _, cx| match event {
                 InputEvent::Changed => {
@@ -414,6 +417,7 @@ impl SettingsView {
             error_reporting: None,
             accounts: Default::default(),
             ai,
+            review,
             signing: None,
             credentials: None,
             _credentials_test: Task::ready(()),
@@ -1327,7 +1331,11 @@ impl SettingsView {
                 Card::new(Some("Metrics"), self.metrics_rows(cx)),
             ],
             Page::App(AppPage::Appearance) => self.appearance_cards(window, cx),
-            Page::App(AppPage::Ai) => self.ai_cards(window, cx),
+            Page::App(AppPage::Ai) => {
+                let mut cards = self.ai_cards(window, cx);
+                cards.push(self.review.review_card(window, cx));
+                cards
+            }
             Page::App(AppPage::Git) => vec![
                 Card::new(None, vec![self.fetch_row(cx), self.composer_row(cx)]),
                 Card::new(
