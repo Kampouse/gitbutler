@@ -106,7 +106,8 @@ use parking_lot::Mutex;
 use crate::app::AppView;
 use crate::clock;
 use crate::detail::GraphWindow;
-use crate::state::{NavigatorPlace, Prefs};
+use crate::state::{NavigatorPlace, Prefs, ProjectTab, Tile};
+use crate::theme::{ColorScheme, Shade};
 
 static LAUNCHED: OnceLock<Instant> = OnceLock::new();
 
@@ -1167,6 +1168,64 @@ fn dispatch(command: &str, rest: &str, window: &mut Window, cx: &mut App) -> Res
                     .update(cx, |store, cx| store.add_project(PathBuf::from(rest), cx))
             });
         }
+        // The project page's tab, by name: overview, branches, reviews, history, graph.
+        // The one place a script switches tabs, where keys and clicks flake.
+        "scheme" => {
+            // Preview a colour scheme: light, dark, none for the system's, or a Ghostty
+            // theme by (part of a) name, `Ayu dark` style, dark unless " light" is said.
+            let scheme = match rest {
+                "dark" => Some((Shade::Dark, ColorScheme::GitButler)),
+                "light" => Some((Shade::Light, ColorScheme::GitButler)),
+                "none" | "" => None,
+                name => {
+                    let (name, shade) = match name.rsplit_once(' ') {
+                        Some((name, "light")) => (name, Shade::Light),
+                        _ => (name, Shade::Dark),
+                    };
+                    let themes = but_tty::Ghostty::themes();
+                    let hit = themes
+                        .into_iter()
+                        .find(|theme| {
+                            theme
+                                .to_ascii_lowercase()
+                                .contains(&name.to_ascii_lowercase())
+                        })
+                        .context("no such Ghostty theme")?;
+                    Some((shade, ColorScheme::Named(hit)))
+                }
+            };
+            let shade = scheme;
+            let app = window.root::<AppView>().flatten().context("no app view")?;
+            app.update(cx, |app, cx| app.preview_scheme(shade, window, cx));
+        }
+        "tab" => {
+            let tab = match rest.trim() {
+                "overview" => ProjectTab::Overview,
+                "branches" => ProjectTab::Branches,
+                "reviews" => ProjectTab::Reviews,
+                "history" => ProjectTab::History,
+                "graph" => ProjectTab::Graph,
+                other => bail!("no tab named {other}"),
+            };
+            let app = window.root::<AppView>().flatten().context("no app view")?;
+            app.update(cx, |app, cx| {
+                let Some(project) =
+                    (app.store.read(cx).projects.iter().next()).map(|p| p.id.clone())
+                else {
+                    bail!("no project to switch the tab on")
+                };
+                (app.store).update(cx, |store, cx| {
+                    store.select(Some(crate::state::Selection::Project(project)), cx)
+                });
+                let Some(detail) = app.tile_detail(&Tile::Home, cx) else {
+                    bail!("no detail to switch the tab on")
+                };
+                detail.update(cx, |detail, cx| {
+                    detail.show_tab(tab, window, cx);
+                });
+                Ok(())
+            })?;
+        }
         // Where Settings › Appearance would put the navigator, without opening it.
         "navigator" => {
             let place = match rest.trim() {
@@ -1182,6 +1241,17 @@ fn dispatch(command: &str, rest: &str, window: &mut Window, cx: &mut App) -> Res
             });
         }
         // A part Settings › Appearance would show or hide, without opening it.
+        "settings" => {
+            // Open settings, optionally at a page: `settings ai` shows the AI page.
+            let page = crate::settings::Page::App(match rest.trim() {
+                "ai" => crate::settings::AppPage::Ai,
+                _ => crate::settings::AppPage::General,
+            });
+            let app = window.root::<AppView>().flatten().context("no app view")?;
+            app.update(cx, |app, cx| {
+                app.open_settings_at(page, window, cx);
+            });
+        }
         "pref" => {
             let (part, state) = rest.split_once(' ').unwrap_or((rest, ""));
             let on = match state.trim() {
