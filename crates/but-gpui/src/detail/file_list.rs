@@ -1898,7 +1898,7 @@ impl Detail {
 
     /// Ask what should change about `file`, pinned as a note where agents read it: the
     /// selected branch's tip, else the merge under review, else where git's checkout is.
-    fn comment_on_file(
+    pub(super) fn comment_on_file(
         &mut self,
         project: &ProjectId,
         file: String,
@@ -2018,7 +2018,7 @@ impl Detail {
         }
     }
 
-    fn changes_items(
+    pub(super) fn changes_items(
         &mut self,
         payload: Option<(ProjectId, Changes)>,
         at: At,

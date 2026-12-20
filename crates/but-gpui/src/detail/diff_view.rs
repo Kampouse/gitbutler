@@ -2141,11 +2141,32 @@ impl Detail {
                 true => self.lines_changes(file, self.picked_lines(file), cx),
                 false => self.diff_changes(file, key.map(|key| vec![key]), cx),
             };
+            // The hunk this line sits in, as a note's anchor: where `c` pins from.
+            let line_anchor = match (hunk, key.as_ref()) {
+                (Some(hunk), Some(key)) => {
+                    let key = &key.0;
+                    Some(if key.new_lines > 0 {
+                        (
+                            hunk as u32,
+                            key.new_start,
+                            key.new_start + key.new_lines - 1,
+                        )
+                    } else {
+                        (
+                            hunk as u32,
+                            key.old_start,
+                            key.old_start + key.old_lines - 1,
+                        )
+                    })
+                }
+                _ => None,
+            };
             let added = (changed.and_then(line_of))
                 .filter(|line| line.kind == LineKind::Added)
                 .and_then(|line| line.new);
             let blamed = added.map(Blamed::Line).or(key.map(Blamed::Hunk));
             let at = At::File(file_diff.file.path.clone(), line);
+            let comment_path = file_diff.file.path.clone();
             self.clear_text_selection(cx);
             // So the hunk shows marked as what the menu acts on, without picks elsewhere,
             // which its commands would act on instead.
@@ -2157,7 +2178,36 @@ impl Detail {
                 true => self.cursor = cursor,
                 false => self.right_click_on(cursor, cx),
             }
-            self.changes_menu(menu, at, blamed, false, position, cx);
+            // A review comment on this line, pinned where agents read it, as `c` asks.
+            let comment_at = self
+                .diff
+                .as_ref()
+                .map(|diff| (diff.key.project.clone(), comment_path, line_anchor));
+            let menu_entity = cx.entity().downgrade();
+            self.open_menu(
+                position,
+                move |this, cx| {
+                    let mut items = this.changes_items(menu, at, blamed, false, cx);
+                    if let Some((project, path, anchor)) = comment_at {
+                        let detail = menu_entity.clone();
+                        items.push(MenuItem::new("Add comment", move |_, window, cx| {
+                            (detail.update(cx, |detail, cx| {
+                                detail.comment_on_file(
+                                    &project,
+                                    path.clone(),
+                                    anchor,
+                                    None,
+                                    window,
+                                    cx,
+                                )
+                            }))
+                            .ok();
+                        }));
+                    }
+                    items
+                },
+                cx,
+            );
             return;
         };
         let (project, worktree) = (diff.key.project.clone(), diff.key.files_checkout());
