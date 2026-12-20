@@ -1749,7 +1749,7 @@ impl Detail {
 
     /// Where comments pin for `project`: the repo path and the commit they anchor, the
     /// selected branch's tip, else the merge under review, else where git's checkout is.
-    fn comment_anchor(
+    pub(super) fn comment_anchor(
         &self,
         project: &ProjectId,
         cx: &App,
@@ -2006,7 +2006,8 @@ impl Detail {
                                 // comments reads it back.
                                 cx.defer(move |cx| {
                                     detail.update(cx, |detail, cx| {
-                                        detail.load_comments(&reload, cx)
+                                        detail.load_comments(&reload, cx);
+                                        detail.load_reviews(&reload, cx);
                                     });
                                 });
                             },

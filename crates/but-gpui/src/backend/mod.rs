@@ -715,6 +715,36 @@ pub fn resolve_review_notes(path: &Path, sha: &str, file: &str, resolve: bool) -
     Ok(touched)
 }
 
+/// Mark the one comment — the `file`, its first `line`, said `at` — resolved or not, as
+/// `resolve` says, rewriting the note in place. Says how many it touched, none when no
+/// comment matches, as when the note was rewritten since.
+pub fn resolve_review_note(
+    path: &Path,
+    sha: &str,
+    file: &str,
+    line: Option<u32>,
+    at: i64,
+    resolve: bool,
+) -> Result<usize> {
+    let mut repo = git2::Repository::open(path)?;
+    let oid = git2::Oid::from_str(sha)?;
+    let mut comments = review_notes(path, sha);
+    let mut touched = 0;
+    for comment in &mut comments {
+        if comment.file == file && comment.line == line && comment.at == at {
+            if comment.resolved != resolve {
+                comment.resolved = resolve;
+                touched += 1;
+            }
+            break;
+        }
+    }
+    if touched > 0 {
+        write_note(&mut repo, oid, &comments)?;
+    }
+    Ok(touched)
+}
+
 /// The commit `branch` names, as the sha a note pins to.
 pub fn branch_tip(path: &Path, branch: &FullName) -> Option<String> {
     let repo = git2::Repository::open(path).ok()?;

@@ -516,6 +516,13 @@ pub struct Detail {
     review_list: ListState,
     /// The project whose Branches page lists only the branches a brief is known of.
     branches_with_brief: Option<ProjectId>,
+    /// The Reviews page's card the user expanded, by the comment's branch, its place in
+    /// the note, and when it was said: none of it changes tab, the card opens in place.
+    reviews_expanded: Option<(String, usize, i64)>,
+    /// The Reviews page's branch filter: none shows every branch's comments in one list.
+    reviews_filter: Option<String>,
+    /// Whether the Reviews page lists resolved comments too; by default they hide.
+    reviews_show_resolved: bool,
     /// The Reviews page's groups, by project: branches that carry pinned comments.
     reviews: HashMap<ProjectId, Vec<ReviewGroup>>,
     brief: brief::BriefView,
@@ -898,6 +905,9 @@ impl Detail {
             selected_at: None,
             recent: Vec::new(),
             comments: Vec::new(),
+            reviews_expanded: None,
+            reviews_filter: None,
+            reviews_show_resolved: false,
             _load: Task::ready(()),
             waiting_since: None,
             _waiting: Task::ready(()),

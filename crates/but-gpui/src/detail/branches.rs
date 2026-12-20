@@ -1206,86 +1206,264 @@ impl Detail {
             );
         }
         let mut col = col;
-        for group in groups {
-            let open = group.comments.iter().filter(|note| !note.resolved).count();
-            let ref_name = group.ref_name.clone();
-            let tip = group.tip.clone();
+        // One list of everything said, newest first, each card tagged with its branch.
+        let flat: Vec<(usize, usize, &crate::backend::ReviewComment, &ReviewGroup)> = groups
+            .iter()
+            .enumerate()
+            .flat_map(|(group_ix, group)| {
+                group
+                    .comments
+                    .iter()
+                    .enumerate()
+                    .map(move |(ix, comment)| (group_ix, ix, comment, group))
+            })
+            .collect();
+        let mut flat = flat;
+        flat.sort_by_key(|(_, _, note, _)| std::cmp::Reverse(note.at));
+
+        let open_total = flat.iter().filter(|(_, _, note, _)| !note.resolved).count();
+        let resolved_total = flat.len() - open_total;
+        let chips = h_flex().flex_wrap().items_center().gap_1().px_2().py_1p5();
+        let chips = chips.child(
+            button("reviews-chip-all", format!("All · {open_total} open"))
+                .small()
+                .selected(self.reviews_filter.is_none())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.reviews_filter = None;
+                    this.reviews_expanded = None;
+                    cx.notify();
+                })),
+        );
+        let chips = groups
+            .iter()
+            .enumerate()
+            .fold(chips, |chips, (group_ix, group)| {
+                let open = group.comments.iter().filter(|note| !note.resolved).count();
+                let active = self.reviews_filter.as_deref() == Some(group.branch.as_str());
+                chips.child(
+                    button(
+                        ("reviews-chip", group_ix),
+                        format!("{} · {open}", group.branch),
+                    )
+                    .small()
+                    .selected(active)
+                    .on_click(cx.listener({
+                        let name = group.branch.clone();
+                        move |this, _, _, cx| {
+                            this.reviews_filter =
+                                if this.reviews_filter.as_deref() == Some(name.as_str()) {
+                                    None
+                                } else {
+                                    Some(name.clone())
+                                };
+                            this.reviews_expanded = None;
+                            cx.notify();
+                        }
+                    })),
+                )
+            });
+        let chips = chips.child(
+            button("reviews-chip-resolved", format!("✓ {resolved_total}"))
+                .small()
+                .selected(self.reviews_show_resolved)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.reviews_show_resolved = !this.reviews_show_resolved;
+                    cx.notify();
+                })),
+        );
+        col = col.child(chips);
+
+        // The filtered branch's actions: the whole review starts and leaves from here.
+        if let Some(group) = self
+            .reviews_filter
+            .as_ref()
+            .and_then(|filter| groups.iter().find(|group| group.branch == *filter))
+        {
+            let (ref_name, tip) = (group.ref_name.clone(), group.tip.clone());
+            let (ref_name_sub, tip_sub) = (ref_name.clone(), tip.clone());
             let branch_name = group.branch.clone();
-            let header = h_flex()
-                .items_center()
-                .gap_2()
-                .px_2()
-                .py_1p5()
-                .child(div().flex_1().text_color(theme.foreground).child(format!(
-                    "{branch_name} · {} comment{} · {open} open",
-                    group.comments.len(),
-                    if group.comments.len() == 1 { "" } else { "s" }
-                )))
-                .child(
-                    button("start-agent-review", "Start agent review")
-                        .icon(Icon::Ai)
-                        .small()
-                        .on_click(cx.listener({
-                            let project = project.clone();
-                            let ref_name = ref_name.clone();
-                            let tip = tip.clone();
-                            move |this, _, window, cx| {
-                                this.start_agent_review(
-                                    &project,
-                                    &ref_name,
-                                    tip.clone(),
-                                    window,
-                                    cx,
-                                )
-                            }
-                        })),
-                )
-                .child(
-                    button("submit-review", "Submit")
-                        .icon(Icon::ArrowUpRight)
-                        .small()
-                        .on_click(cx.listener({
-                            let project = project.clone();
-                            let ref_name = ref_name.clone();
-                            let tip = tip.clone();
-                            move |this, _, window, cx| {
-                                this.submit_review(&project, &ref_name, tip.clone(), window, cx)
-                            }
-                        })),
-                )
-                .child(
-                    button("copy-review", "Copy")
-                        .icon(Icon::Copy)
-                        .small()
-                        .on_click(cx.listener({
-                            let comments = group.comments.clone();
-                            let branch_name = branch_name.clone();
-                            move |this, _, _, cx| {
-                                let markdown = crate::backend::review_markdown(&comments);
-                                crate::clipboard::copy_saying(
-                                    &this.store,
-                                    markdown,
-                                    format!("Copied {branch_name}'s review as markdown"),
-                                    cx,
-                                );
-                            }
-                        })),
-                );
-            col = col
-                .child(header)
-                .children(group.comments.iter().enumerate().map(|(ix, note)| {
-                    // A card opens the branch's diff, where the file it names lives.
-                    let ref_name = ref_name.clone();
-                    div()
-                        .id(("review-card", ix))
-                        .cursor_pointer()
-                        .hover(|card| card.bg(theme.border_subtle))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.show_tab(ProjectTab::Branches, window, cx);
-                            this.focus_branch(ref_name.clone(), cx);
-                        }))
-                        .child(Self::comment_card(note, theme))
+            col = col.child(
+                h_flex()
+                    .items_center()
+                    .gap_2()
+                    .px_2()
+                    .py_1p5()
+                    .child(
+                        button("start-agent-review-toolbar", "Start agent review")
+                            .icon(Icon::Ai)
+                            .small()
+                            .on_click(cx.listener({
+                                let project = project.clone();
+                                move |this, _, window, cx| {
+                                    this.start_agent_review(
+                                        &project,
+                                        &ref_name,
+                                        tip.clone(),
+                                        window,
+                                        cx,
+                                    )
+                                }
+                            })),
+                    )
+                    .child(
+                        button("submit-review-toolbar", "Submit")
+                            .icon(Icon::ArrowUpRight)
+                            .small()
+                            .on_click(cx.listener({
+                                let project = project.clone();
+                                move |this, _, window, cx| {
+                                    this.submit_review(
+                                        &project,
+                                        &ref_name_sub,
+                                        tip_sub.clone(),
+                                        window,
+                                        cx,
+                                    )
+                                }
+                            })),
+                    )
+                    .child(
+                        button("copy-review-toolbar", "Copy")
+                            .icon(Icon::Copy)
+                            .small()
+                            .on_click(cx.listener({
+                                let comments = group.comments.clone();
+                                move |this, _, _, cx| {
+                                    let markdown = crate::backend::review_markdown(&comments);
+                                    crate::clipboard::copy_saying(
+                                        &this.store,
+                                        markdown,
+                                        format!("Copied {branch_name}'s review as markdown"),
+                                        cx,
+                                    );
+                                }
+                            })),
+                    ),
+            );
+        }
+
+        for (flat_ix, (_, ix, note, group)) in flat.iter().enumerate() {
+            if note.resolved && !self.reviews_show_resolved {
+                continue;
+            }
+            if self
+                .reviews_filter
+                .as_ref()
+                .is_some_and(|filter| group.branch != *filter)
+            {
+                continue;
+            }
+            let ref_key = group.ref_name.to_string();
+            let expanded = self.reviews_expanded.as_ref() == Some(&(ref_key.clone(), *ix, note.at));
+            let card = div()
+                .id(("review-card", flat_ix))
+                .cursor_pointer()
+                .hover(|card| card.bg(theme.border_subtle))
+                .on_click(cx.listener({
+                    let ref_key = ref_key.clone();
+                    let ix = *ix;
+                    let at = note.at;
+                    move |this, _, _, cx| {
+                        this.reviews_expanded =
+                            if this.reviews_expanded.as_ref() == Some(&(ref_key.clone(), ix, at)) {
+                                None
+                            } else {
+                                Some((ref_key.clone(), ix, at))
+                            };
+                        cx.notify();
+                    }
                 }));
+            let mut row = div().flex().flex_col();
+            // The branch the comment belongs to, while every branch shows at once.
+            if self.reviews_filter.is_none() {
+                row = row.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .px(dp(10.))
+                        .pt(dp(2.))
+                        .child(group.branch.clone()),
+                );
+            }
+            let row = row.child(Self::comment_card(note, theme));
+            let mut card = card.child(row);
+            if expanded {
+                let actions = h_flex()
+                    .items_center()
+                    .gap_2()
+                    .px(dp(10.))
+                    .pb(dp(6.))
+                    .child(
+                        button(("reply-comment", flat_ix), "Reply")
+                            .icon(Icon::Edit)
+                            .small()
+                            .on_click(cx.listener({
+                                let project = project.clone();
+                                let file = note.file.clone();
+                                let ix = *ix;
+                                move |this, _, window, cx| {
+                                    this.reviews_expanded = None;
+                                    this.comment_on_file(
+                                        &project,
+                                        file.clone(),
+                                        None,
+                                        Some(ix),
+                                        window,
+                                        cx,
+                                    );
+                                }
+                            })),
+                    )
+                    .child(
+                        button(
+                            ("resolve-comment", flat_ix),
+                            if note.resolved { "Reopen" } else { "Resolve" },
+                        )
+                        .icon(if note.resolved {
+                            Icon::Undo
+                        } else {
+                            Icon::Tick
+                        })
+                        .small()
+                        .on_click(cx.listener({
+                            let project = project.clone();
+                            let file = note.file.clone();
+                            let line = note.line;
+                            let at = note.at;
+                            let resolve = !note.resolved;
+                            move |this, _, _, cx| {
+                                this.reviews_expanded = None;
+                                if let Some((path, sha)) = this.comment_anchor(&project, cx) {
+                                    match crate::backend::resolve_review_note(
+                                        &path, &sha, &file, line, at, resolve,
+                                    ) {
+                                        Ok(n) if n > 0 => {
+                                            this.load_reviews(&project, cx);
+                                        }
+                                        _ => this.store.update(cx, |store, cx| {
+                                            store.snack("The note moved; refresh and retry", cx)
+                                        }),
+                                    }
+                                }
+                            }
+                        })),
+                    )
+                    .child(
+                        button(("open-comment", flat_ix), "Open in diff")
+                            .icon(Icon::ArrowUpRight)
+                            .small()
+                            .on_click(cx.listener({
+                                let ref_name = group.ref_name.clone();
+                                move |this, _, window, cx| {
+                                    this.reviews_expanded = None;
+                                    this.show_tab(ProjectTab::Branches, window, cx);
+                                    this.focus_branch(ref_name.clone(), cx);
+                                }
+                            })),
+                    );
+                card = card.child(actions);
+            }
+            col = col.child(card);
         }
         col.into_any_element()
     }
