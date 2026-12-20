@@ -17,7 +17,7 @@ mod find;
 mod graph;
 mod key_panes;
 pub use branches::{ApplyBranch, EditDescription, NewWorktreeFromBranch, ShowOnlyLocalBranches};
-use branches::{ReviewDiffs, ReviewGroup};
+use branches::{CardPositions, ReviewDiffs, ReviewGroup};
 pub use file_list::{MarkResolved, SplitIntoNewCommit, UncommitChanges};
 pub use find::FindInDiff;
 pub use history::RestoreOperation;
@@ -523,9 +523,22 @@ pub struct Detail {
     reviews_filter: Option<String>,
     /// Whether the Reviews page lists resolved comments too; by default they hide.
     reviews_show_resolved: bool,
-    /// The Reviews page's branch diffs, keyed by branch: the tip they were read at, then
+    /// The Reviews page's diffs, keyed by branch: the tip they were read at, then
     /// the files. The page shows them read-only — a reader's surface, lines not acted on.
     reviews_diffs: ReviewDiffs,
+    /// The page's scroll: stepping a card carries it into view.
+    reviews_scroll: gpui::ScrollHandle,
+    /// Where each card the page drew stands in the content, by its note's identity,
+    /// tagged with the paint that measured it, so stepping sorts the page's real
+    /// order and lands on the one beside the current.
+    reviews_card_y: Rc<std::cell::RefCell<CardPositions>>,
+    /// The paint the page is on, stamping the positions its cards measure.
+    reviews_gen: Cell<u64>,
+    /// How tall the page's viewport is, to keep a stepped card in it.
+    reviews_viewport: Rc<Cell<f32>>,
+    /// Where the page's content starts in the window at its last paint, so a card's
+    /// painted position becomes an offset in the content, whichever way it's scrolled.
+    reviews_content_top: Rc<Cell<f32>>,
     /// The branch whose diff is being read, so a load doesn't run twice.
     reviews_diff_inflight: Option<(ProjectId, String)>,
     /// The Reviews page's groups, by project: branches that carry pinned comments.
@@ -916,6 +929,11 @@ impl Detail {
             reviews_filter: None,
             reviews_show_resolved: false,
             reviews_diffs: HashMap::new(),
+            reviews_scroll: gpui::ScrollHandle::new(),
+            reviews_card_y: Rc::new(std::cell::RefCell::new(HashMap::new())),
+            reviews_gen: Cell::new(0),
+            reviews_viewport: Rc::new(Cell::new(0.)),
+            reviews_content_top: Rc::new(Cell::new(0.)),
             reviews_diff_inflight: None,
             _load: Task::ready(()),
             waiting_since: None,

@@ -88,6 +88,10 @@ pub(super) type BranchDiff = (String, std::sync::Arc<Vec<crate::backend::FileDif
 /// The Reviews page's branch diffs, by project, then branch.
 pub(super) type ReviewDiffs = HashMap<ProjectId, HashMap<String, BranchDiff>>;
 
+/// Where cards stood at the page's paints: the note's identity, then the paint that
+/// measured it and the content position it found.
+pub(super) type CardPositions = HashMap<(String, usize, i64), (u64, f32)>;
+
 pub(super) struct Branches {
     project: ProjectId,
     /// The project's branches when the list loaded; a reload that changes none of them
@@ -1316,6 +1320,9 @@ impl Detail {
             );
         }
         let mut col = col;
+        // The page's paint count moves: cards measure themselves into this paint, and
+        // the stepper reads the last paint that completed.
+        self.reviews_gen.set(self.reviews_gen.get() + 1);
         // One list of everything said, newest first, each card tagged with its branch.
         let flat: Vec<(usize, usize, &crate::backend::ReviewComment, &ReviewGroup)> = groups
             .iter()
@@ -1384,6 +1391,24 @@ impl Detail {
                 })),
         );
         col = col.child(chips);
+        // The issues the page carries: the branch's visible comments, or every card
+        // the timeline shows.
+        let issues = match self
+            .reviews_filter
+            .as_ref()
+            .and_then(|filter| groups.iter().find(|group| group.branch == *filter))
+        {
+            Some(group) => group
+                .comments
+                .iter()
+                .filter(|note| !note.resolved || self.reviews_show_resolved)
+                .count(),
+            _ => flat
+                .iter()
+                .filter(|(_, _, note, _)| !note.resolved || self.reviews_show_resolved)
+                .count(),
+        };
+        col = col.child(self.reviews_stepper(issues, theme, cx));
 
         // The filtered branch's actions: the whole review starts and leaves from here.
         if let Some(group) = self
@@ -1458,7 +1483,7 @@ impl Detail {
         // lines. Nothing picked: one timeline of everything said.
         if let Some(filter) = self.reviews_filter.clone() {
             let Some(group) = groups.iter().find(|group| group.branch == filter) else {
-                return col.into_any_element();
+                return self.reviews_scrolled(col);
             };
             match self
                 .reviews_diffs
@@ -1479,7 +1504,7 @@ impl Detail {
                     );
                 }
             }
-            return col.into_any_element();
+            return self.reviews_scrolled(col);
         }
         for (flat_ix, (_, ix, note, group)) in flat.iter().enumerate() {
             if note.resolved && !self.reviews_show_resolved {
@@ -1497,7 +1522,150 @@ impl Detail {
                 cx,
             ));
         }
-        col.into_any_element()
+        self.reviews_scrolled(col)
+    }
+
+    /// The page's column in its scroll, with the viewport and the content's start
+    /// measured, so stepping a card knows where to carry it.
+    fn reviews_scrolled(&self, col: Div) -> AnyElement {
+        let (viewport, content_top, app) = (
+            self.reviews_viewport.clone(),
+            self.reviews_content_top.clone(),
+            self.app.clone(),
+        );
+        div()
+            .size_full()
+            .relative()
+            .child(
+                div()
+                    .id("reviews-scroll")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.reviews_scroll)
+                    // The content's first row marks where the content starts in the
+                    // window, in the same paint the cards mark themselves in, so a
+                    // card's position becomes an offset in the content.
+                    .child(
+                        v_flex()
+                            .child(
+                                gpui::canvas(
+                                    move |bounds, _, cx| {
+                                        content_top
+                                            .set(f32::from(bounds.top()) / Theme::get(cx).scale);
+                                    },
+                                    |_, _, _, _| {},
+                                )
+                                .flex_none(),
+                            )
+                            .child(col),
+                    ),
+            )
+            // Beside the scroll, so it measures the viewport, which doesn't ride.
+            .child(
+                gpui::canvas(
+                    move |bounds, window, cx| {
+                        let height = f32::from(bounds.size.height) / Theme::get(cx).scale;
+                        if viewport.replace(height) != height {
+                            app.update_later(window, cx, |_, _, cx| cx.notify());
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
+            .into_any_element()
+    }
+
+    /// The cards the page last painted, top down, with where each stands in the
+    /// content.
+    fn reviews_order(&self) -> Vec<((String, usize, i64), f32)> {
+        let map = self.reviews_card_y.borrow();
+        let Some(painted) = map.values().map(|(paint, _)| *paint).max() else {
+            return Vec::new();
+        };
+        let mut order: Vec<_> = map
+            .iter()
+            .filter(|(_, (paint, _))| *paint == painted)
+            .map(|(key, (_, y))| (key.clone(), *y))
+            .collect();
+        order.sort_by(|(_, a), (_, b)| a.total_cmp(b));
+        order
+    }
+
+    /// The page's issue stepper: where the selection stands among the page's
+    /// `issues`, with the ones beside it a click away.
+    fn reviews_stepper(&self, issues: usize, theme: &Theme, cx: &Context<Self>) -> AnyElement {
+        if issues == 0 {
+            return div().into_any_element();
+        }
+        let at = self.reviews_expanded.as_ref().and_then(|key| {
+            self.reviews_order()
+                .iter()
+                .position(|(other, _)| other == key)
+        });
+        let label = match at {
+            Some(at) => format!("{} / {issues}", at + 1),
+            None => format!("– / {issues}"),
+        };
+        h_flex()
+            .justify_end()
+            .items_center()
+            .gap_2()
+            .px_2()
+            .pb_1()
+            .text_xs()
+            .text_color(theme.muted_foreground)
+            .child(label)
+            .child(
+                icon_button("reviews-step-up", Icon::ChevronUp)
+                    .small()
+                    .disabled_because(matches!(at, Some(0)).then_some("Nothing before it"))
+                    .tooltip("Previous issue")
+                    .on_click(cx.listener(|this, _, _, cx| this.step_review(-1, cx))),
+            )
+            .child(
+                icon_button("reviews-step-down", Icon::ChevronDown)
+                    .small()
+                    .disabled_because(
+                        at.is_some_and(|at| at + 1 == issues)
+                            .then_some("Nothing after it"),
+                    )
+                    .tooltip("Next issue")
+                    .on_click(cx.listener(|this, _, _, cx| this.step_review(1, cx))),
+            )
+            .into_any_element()
+    }
+
+    /// Step the selection to the issue beside the current one, carrying it into view.
+    fn step_review(&mut self, dir: i32, cx: &mut Context<Self>) {
+        let order = self.reviews_order();
+        if order.is_empty() {
+            return;
+        }
+        let next = match self.reviews_expanded.clone() {
+            None => {
+                let pick = if dir < 0 { order.last() } else { order.first() };
+                pick.cloned()
+            }
+            Some(current) => match (dir, order.iter().position(|(key, _)| *key == current)) {
+                (-1, Some(at)) if at > 0 => order.get(at - 1).cloned(),
+                (1, Some(at)) if at + 1 < order.len() => order.get(at + 1).cloned(),
+                _ => None,
+            },
+        };
+        let Some((key, y)) = next else {
+            return;
+        };
+        self.reviews_expanded = Some(key);
+        // Level the card's top with the content's start, with a little room above it.
+        let target = (y - self.reviews_content_top.get() - 8.).max(0.);
+        let scale = Theme::get(cx).scale;
+        self.reviews_scroll.set_offset(gpui::point(
+            crate::ui::fixed(0.),
+            crate::ui::fixed(target * scale),
+        ));
+        cx.notify();
     }
 
     /// A comment card, clickable to expand in place: Reply, Resolve, and Open in diff
@@ -1521,10 +1689,17 @@ impl Detail {
         let ref_key = group.ref_name.to_string();
         let expanded = self.reviews_expanded.as_ref() == Some(&(ref_key.clone(), ix, note.at));
         let at = note.at;
+        let (card_y, key, painted) = (
+            self.reviews_card_y.clone(),
+            (ref_key.clone(), ix, note.at),
+            self.reviews_gen.clone(),
+        );
         let card = div()
             .id(("review-card", id))
             .cursor_pointer()
             .hover(|card| card.bg(theme.border_subtle))
+            // The picked issue washes, as a list's selected row does.
+            .when(expanded, |card| card.bg(theme.primary_wash_strong))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.reviews_expanded =
                     if this.reviews_expanded.as_ref() == Some(&(ref_key.clone(), ix, at)) {
@@ -1547,7 +1722,21 @@ impl Detail {
                     .child(group.branch.clone()),
             )
             .child(Self::comment_card(note, theme));
-        let mut card = card.child(row);
+        let mut card = card
+            .relative()
+            .child(row)
+            // Where the card stands, for the stepper's order and its scroll.
+            .child(
+                gpui::canvas(
+                    move |bounds, _, cx| {
+                        let y = f32::from(bounds.top()) / Theme::get(cx).scale;
+                        card_y.borrow_mut().insert(key.clone(), (painted.get(), y));
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            );
         if expanded {
             let actions = h_flex()
                 .items_center()
