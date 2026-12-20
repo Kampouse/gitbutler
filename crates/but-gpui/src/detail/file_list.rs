@@ -1972,11 +1972,9 @@ impl Detail {
                                 // This runs while the store is being updated, and loading
                                 // comments reads it back.
                                 cx.defer(move |cx| {
-                                    detail
-                                        .update(cx, |detail, cx| {
-                                            detail.load_comments(&reload, cx)
-                                        })
-                                        .ok();
+                                    detail.update(cx, |detail, cx| {
+                                        detail.load_comments(&reload, cx)
+                                    });
                                 });
                             },
                             cx,
