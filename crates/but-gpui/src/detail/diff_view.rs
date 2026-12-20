@@ -373,7 +373,7 @@ impl Detail {
     }
 
     /// The selection in order, unless it's empty.
-    fn text_range(&self) -> Option<(TextPoint, TextPoint)> {
+    pub(super) fn text_range(&self) -> Option<(TextPoint, TextPoint)> {
         let (anchor, head) = self.text_selection?;
         let (start, end) = if anchor <= head {
             (anchor, head)

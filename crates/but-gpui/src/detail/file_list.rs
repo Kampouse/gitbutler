@@ -18,6 +18,7 @@ use super::{
     CheckAll, Copied, Detail, FilterFiles, LoadedDiff, Messages, PageFold, UncheckAll, keeps_path,
     merged, ranked,
 };
+use crate::ui::diff::DiffRow;
 actions!(changes, [MarkResolved, UncommitChanges, SplitIntoNewCommit]);
 
 /// Where [`Detail::take_from_commit`] takes the changes.
@@ -1794,8 +1795,40 @@ impl Detail {
         let Some(key) = self.diff.as_ref().map(|diff| diff.key.clone()) else {
             return;
         };
-        let anchor = self.cursor_anchor();
+        // The picked lines pin alone; without a selection, the cursor's hunk, else the file.
+        let anchor = self.selection_anchor().or_else(|| self.cursor_anchor());
         self.comment_on_file(&key.project, path, anchor, None, window, cx);
+    }
+
+    /// The selected diff lines as a note's anchor: the hunk they sit in, first to last
+    /// line picked. `None` without a selection, or when none of it lands on a diff line.
+    fn selection_anchor(&self) -> Option<(u32, u32, u32)> {
+        let (start, end) = self.text_range()?;
+        let diff = self.diff.as_ref()?;
+        let mut anchor: Option<(usize, u32, u32)> = None;
+        for row in start.0..=end.0 {
+            let Some(&DiffRow::Line { file, hunk, line }) = diff.rows.get(row) else {
+                continue;
+            };
+            let Some(number) = diff
+                .files
+                .get(file)?
+                .hunks()
+                .get(hunk)?
+                .lines
+                .get(line)
+                .and_then(|line| line.new.or(line.old))
+            else {
+                continue;
+            };
+            anchor = match anchor {
+                None => Some((hunk, number, number)),
+                Some((held, first, _)) if held == hunk => Some((held, first, number)),
+                // The selection runs over more than one hunk: the first pins.
+                _ => break,
+            };
+        }
+        anchor.map(|(hunk, first, last)| (hunk as u32, first, last))
     }
 
     /// Where the comment pins in the cursor's file: the hunk it's in and the lines it
