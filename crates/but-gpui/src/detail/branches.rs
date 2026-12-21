@@ -1214,7 +1214,7 @@ impl Detail {
                     });
                 }
                 if this.reviews_filter.is_some() {
-                    this.load_reviews_diff(&project, cx);
+                    this.load_reviews_diff(&project, None, cx);
                 }
                 cx.notify();
             })
@@ -1222,11 +1222,20 @@ impl Detail {
         });
     }
 
-    /// Read the filtered branch's diff for the Reviews page, in the background: its whole
+    /// Read a branch's diff for the Reviews page, in the background: its whole
     /// contribution, fork point to tip, that the page shows read-only with the comments
-    /// pinned at their lines. A branch that has moved on is read again.
-    fn load_reviews_diff(&mut self, project: &ProjectId, cx: &mut Context<Self>) {
-        let Some(filter) = self.reviews_filter.clone() else {
+    /// pinned at their lines. `None` reads the page's filtered branch; the detail pane
+    /// passes the branch whose issue is open. A branch that has moved on is read again.
+    fn load_reviews_diff(
+        &mut self,
+        project: &ProjectId,
+        branch: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(filter) = branch
+            .map(str::to_string)
+            .or_else(|| self.reviews_filter.clone())
+        else {
             return;
         };
         let project = project.clone();
@@ -1373,7 +1382,7 @@ impl Detail {
                                     Some(name.clone())
                                 };
                             this.reviews_expanded = None;
-                            this.load_reviews_diff(&project, cx);
+                            this.load_reviews_diff(&project, None, cx);
                             cx.notify();
                         }
                     })),
@@ -1655,7 +1664,21 @@ impl Detail {
         let Some((key, y)) = next else {
             return;
         };
-        self.reviews_expanded = Some(key);
+        self.reviews_expanded = Some(key.clone());
+        // The pane beside the page reads the picked branch's diff; make sure it's in.
+        if let Some(Selection::Project(project)) = self.selection()
+            && let Some(branch) = self
+                .reviews
+                .get(&project)
+                .and_then(|groups| {
+                    groups
+                        .iter()
+                        .find(|group| group.ref_name.as_bstr() == key.0.as_bytes())
+                })
+                .map(|group| group.branch.clone())
+        {
+            self.load_reviews_diff(&project, Some(branch.as_str()), cx);
+        }
         // Level the card's top with the content's start, with a little room above it.
         let target = (y - self.reviews_content_top.get() - 8.).max(0.);
         let scale = Theme::get(cx).scale;
@@ -1687,14 +1710,23 @@ impl Detail {
             .hover(|card| card.bg(theme.border_subtle))
             // The picked issue washes, as a list's selected row does.
             .when(expanded, |card| card.bg(theme.primary_wash_strong))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.reviews_expanded =
-                    if this.reviews_expanded.as_ref() == Some(&(ref_key.clone(), ix, at)) {
-                        None
-                    } else {
+            .on_click(cx.listener({
+                let branch = group.branch.clone();
+                move |this, _, _, cx| {
+                    let picking =
+                        this.reviews_expanded.as_ref() != Some(&(ref_key.clone(), ix, at));
+                    this.reviews_expanded = if picking {
                         Some((ref_key.clone(), ix, at))
+                    } else {
+                        None
                     };
-                cx.notify();
+                    // The pane beside the page reads this branch's diff; make sure it's
+                    // in (the loader keeps its own cache and inflight guard).
+                    if picking && let Some(Selection::Project(project)) = this.selection() {
+                        this.load_reviews_diff(&project, Some(branch.as_str()), cx);
+                    }
+                    cx.notify();
+                }
             }));
         // The branch the comment belongs to, where more than one shows at once.
         let row = div()
@@ -1952,7 +1984,32 @@ impl Detail {
                         }
                     })),
             );
-        pane.child(actions).into_any_element()
+        let pane = pane.child(actions);
+        // The code the note speaks of, the note's own lines washed: the branch's diff
+        // carries it once the pick has read it in. It fills the pane's rest and scrolls.
+        let files = self
+            .reviews_diffs
+            .get(project)
+            .and_then(|by_branch| by_branch.get(&group.branch))
+            .filter(|(tip, _)| tip.as_str() == group.tip.as_str())
+            .map(|(_, files)| files.clone());
+        let pane = match files
+            .as_deref()
+            .and_then(|files| reviews_pane_code(note, files, theme))
+        {
+            Some(code) => pane.child(
+                div()
+                    .id(("reviews-pane-code", id))
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .child(code),
+            ),
+            None => pane,
+        };
+        pane.into_any_element()
     }
 
     /// The filtered branch's diff, read-only: its files, hunks, and lines as a reader
@@ -2048,7 +2105,7 @@ impl Detail {
                         );
                         let rows = hunk.lead.iter().chain(&hunk.lines).chain(&hunk.tail);
                         for (r_ix, line) in rows.enumerate() {
-                            col = col.child(diff_line_row(line, theme));
+                            col = col.child(diff_line_row(line, theme, false));
                             for ix in at_line.remove(&(f_ix, h_ix, r_ix)).unwrap_or_default() {
                                 col = col.child(card(ix));
                             }
@@ -3633,10 +3690,105 @@ fn apply_button(entity: WeakEntity<Detail>) -> crate::ui::Button {
         })
 }
 
+/// The note's file as the branch's diff reads it, the note's lines washed: the
+/// detail pane's look at the code the comment speaks of. A line note shows the
+/// lines around it; a whole-file note shows the branch's whole contribution to
+/// the file. `None` when the diff doesn't carry the file or the note's lines.
+fn reviews_pane_code(
+    note: &crate::backend::ReviewComment,
+    files: &[FileDiff],
+    theme: &Theme,
+) -> Option<AnyElement> {
+    let file = files.iter().find(|file| file.file.path == note.file)?;
+    let (start, end) = match note.line {
+        None => (None, None),
+        Some(line) => (Some(line), Some(note.end.unwrap_or(line))),
+    };
+    let mut body = v_flex();
+    let mut shown = 0usize;
+    if let DiffBody::Hunks { hunks, .. } = &file.body {
+        for hunk in hunks {
+            let rows: Vec<&DiffLine> = hunk
+                .lead
+                .iter()
+                .chain(&hunk.lines)
+                .chain(&hunk.tail)
+                .filter(|line| match (start, end) {
+                    (Some(s), Some(e)) => line
+                        .new
+                        .is_some_and(|n| n.saturating_add(6) >= s && n <= e.saturating_add(6)),
+                    _ => true,
+                })
+                .collect();
+            if rows.is_empty() {
+                continue;
+            }
+            shown += rows.len();
+            body = body.child(
+                div()
+                    .px(dp(10.))
+                    .py(dp(2.))
+                    .font_family(theme.diff_font.clone())
+                    .text_off_scale(theme.code_text)
+                    .text_color(theme.muted_foreground)
+                    .bg(theme.border_subtle)
+                    .child(hunk.header.clone()),
+            );
+            for line in rows {
+                let washed = line
+                    .new
+                    .is_some_and(|n| start.is_some_and(|s| n >= s) && end.is_some_and(|e| n <= e));
+                body = body.child(diff_line_row(line, theme, washed));
+            }
+        }
+    }
+    if shown == 0 {
+        return None;
+    }
+    let mut header = h_flex()
+        .items_center()
+        .gap_2()
+        .px(dp(10.))
+        .py(dp(6.))
+        .border_b_1()
+        .border_color(theme.border)
+        .child(
+            div()
+                .flex_1()
+                .overflow_x_hidden()
+                .text_ellipsis()
+                .child(file.file.path.clone()),
+        );
+    if !matches!(file.file.kind, ChangeKind::Modified) {
+        header = header.child(
+            div()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(file.file.kind.word()),
+        );
+    }
+    if let DiffBody::Hunks { added, removed, .. } = &file.body {
+        header = header
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.derived.diff_added)
+                    .child(format!("+{added}")),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.derived.diff_removed)
+                    .child(format!("−{removed}")),
+            );
+    }
+    Some(v_flex().child(header).child(body).into_any_element())
+}
+
 /// A line as the Reviews page reads it: both numbers, then the text, washed as its
 /// kind says. Read-only — the Branches page's diff is where lines are picked and
-/// answered.
-fn diff_line_row(line: &DiffLine, theme: &Theme) -> AnyElement {
+/// answered. `washed` marks the note's own lines, the pane's anchor highlight.
+fn diff_line_row(line: &DiffLine, theme: &Theme, washed: bool) -> AnyElement {
     let look = crate::ui::diff::look(line.kind, false, theme);
     let width = crate::ui::diff::digit_width(theme) * 4.;
     let number = |n: Option<u32>| {
@@ -3656,7 +3808,9 @@ fn diff_line_row(line: &DiffLine, theme: &Theme) -> AnyElement {
         .font_family(theme.diff_font.clone())
         .overflow_x_hidden()
         .child(line.text.to_string());
-    if let Some(bg) = look.bg {
+    if washed {
+        text = text.bg(theme.primary_wash_strong);
+    } else if let Some(bg) = look.bg {
         text = text.bg(bg);
     }
     h_flex()
