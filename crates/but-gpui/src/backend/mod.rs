@@ -691,6 +691,140 @@ fn write_note(
     Ok(())
 }
 
+/// One comment — the `file`, its first `line`, said `at` — carried to another tip, as
+/// a fix pass's move leaves nothing behind on the branch it started from.
+pub fn carry_review_notes(path: &Path, from: &str, to: &str) -> Result<usize> {
+    let previous = review_notes(path, from);
+    if previous.is_empty() {
+        return Ok(0);
+    }
+    // What the new tip already carries: a fix pass that re-pinned (and resolved) its
+    // notes must not see them doubled.
+    let current = review_notes(path, to);
+    let pinned: std::collections::HashSet<(String, Option<u32>, &str)> = current
+        .iter()
+        .map(|note| (note.file.clone(), note.line, note.text.as_str()))
+        .collect();
+    let moved = map_file_lines(path, from, to);
+    let mut carried = 0;
+    for mut note in previous.into_iter().filter(|note| !note.resolved) {
+        if pinned.contains(&(note.file.clone(), note.line, note.text.as_str())) {
+            continue;
+        }
+        let map = moved.get(&note.file);
+        note.line = match (map, note.line) {
+            (Some(map), Some(line)) => Some(map.old_to_new(line)),
+            _ => note.line,
+        };
+        note.end = match (map, note.end) {
+            (Some(map), Some(end)) => Some(map.old_to_new(end)),
+            _ => note.end,
+        };
+        // Replies are pinned to their parent's index in the old tip's list, which the
+        // carry scrambles — a dangling reply renders standalone, so they travel as one.
+        note.reply_to = None;
+        add_review_note(path, to, note)?;
+        carried += 1;
+    }
+    Ok(carried)
+}
+
+/// How a file's old-tip line numbers land in its new-tip content: context lines map
+/// exactly, lines an edit changed clamp inside the edit's new range, and everything
+/// after an edit rides the edit's shift. Files the two tips don't differ on are absent
+/// — their numbers just stand.
+struct LineMap {
+    hunks: Vec<(u32, u32, u32, u32)>,
+    context: std::collections::HashMap<u32, u32>,
+}
+
+impl LineMap {
+    fn old_to_new(&self, line: u32) -> u32 {
+        let mut shift = 0i64;
+        for (old_start, old_lines, new_start, new_lines) in &self.hunks {
+            if line < *old_start {
+                return (shift + i64::from(line)).max(0) as u32;
+            }
+            if line < old_start.saturating_add(*old_lines) {
+                if let Some(new) = self.context.get(&line) {
+                    return *new;
+                }
+                // A line the edit consumed: pin it inside where the edit's lines went,
+                // or just above an edit that left nothing.
+                return if *new_lines == 0 {
+                    new_start.saturating_sub(1)
+                } else {
+                    new_start
+                        .saturating_add(line - *old_start)
+                        .min(new_start.saturating_add(new_lines - 1))
+                };
+            }
+            shift += i64::from(new_start + new_lines) - i64::from(old_start + old_lines);
+        }
+        (shift + i64::from(line)).max(0) as u32
+    }
+}
+
+/// The line maps for every file the two tips differ on, as the carry needs them.
+fn map_file_lines(path: &Path, from: &str, to: &str) -> std::collections::HashMap<String, LineMap> {
+    let maps: std::cell::RefCell<std::collections::HashMap<String, LineMap>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+    let Ok(repo) = git2::Repository::open(path) else {
+        return maps.into_inner();
+    };
+    let tree = |id: &str| -> Option<git2::Tree<'_>> {
+        repo.revparse_single(id)
+            .and_then(|object| object.peel_to_tree())
+            .ok()
+    };
+    let (Some(from_tree), Some(to_tree)) = (tree(from), tree(to)) else {
+        return maps.into_inner();
+    };
+    let Ok(diff) = repo.diff_tree_to_tree(Some(&from_tree), Some(&to_tree), None) else {
+        return maps.into_inner();
+    };
+    // The callbacks share the maps being built; the file of the moment rides along.
+    let current: std::cell::RefCell<String> = std::cell::RefCell::new(String::new());
+    diff.foreach(
+        &mut |delta, _| {
+            let file = delta
+                .new_file()
+                .path()
+                .map(|path| path.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            *current.borrow_mut() = file.clone();
+            maps.borrow_mut().entry(file).or_insert_with(|| LineMap {
+                hunks: Vec::new(),
+                context: std::collections::HashMap::new(),
+            });
+            true
+        },
+        None,
+        Some(&mut |_, hunk: git2::DiffHunk<'_>| {
+            if let Some(map) = maps.borrow_mut().get_mut(current.borrow().as_str()) {
+                map.hunks.push((
+                    hunk.old_start(),
+                    hunk.old_lines(),
+                    hunk.new_start(),
+                    hunk.new_lines(),
+                ));
+            }
+            true
+        }),
+        Some(&mut |_, _, line: git2::DiffLine<'_>| {
+            if line.origin() == ' '
+                && let (Some(old), Some(new)) = (line.old_lineno(), line.new_lineno())
+                && let Some(map) = maps.borrow_mut().get_mut(current.borrow().as_str())
+            {
+                map.context.insert(old, new);
+            }
+            true
+        }),
+    )
+    .ok();
+    maps.into_inner()
+}
+
 /// One line of plain text, as a markdown list item needs it: what another client wrote
 /// with newlines or a leading marker stays one line of this item, not new ones.
 fn one_line(text: &str) -> String {
@@ -812,8 +946,8 @@ pub fn head_commit(path: &Path) -> Option<String> {
 #[cfg(test)]
 mod review_note_tests {
     use super::{
-        ReviewComment, Sha256, add_review_note, hermes_fix_to, hermes_post, resolve_review_notes,
-        review_markdown, review_notes,
+        ReviewComment, Sha256, add_review_note, carry_review_notes, hermes_fix_to, hermes_post,
+        resolve_review_notes, review_markdown, review_notes,
     };
 
     /// A comment as the prompt writes it, with what the caller names.
@@ -936,6 +1070,95 @@ mod review_note_tests {
             .expect("signature header");
         let got = sig_line.split("sha256=").nth(1).expect("hex").trim();
         assert_eq!(got, want, "the gateway must accept this signature");
+    }
+
+    /// A commit on top of `parent` with the working tree's files, the way a fix pass
+    /// or a hand edit makes the next tip.
+    fn commit_on(tag_dir: &std::path::Path, parent: &str, message: &str) -> String {
+        let mut repo = git2::Repository::open(tag_dir).unwrap();
+        let mut index = repo.index().unwrap();
+        index
+            .add_all(["*"], git2::IndexAddOption::DEFAULT, None)
+            .unwrap();
+        index.write().unwrap();
+        let tree_id = index.write_tree().unwrap();
+        let tree = repo.find_tree(tree_id).unwrap();
+        let sig = git2::Signature::now("t", "t@t").unwrap();
+        let parent = repo
+            .find_commit(git2::Oid::from_str(parent).unwrap())
+            .unwrap();
+        repo.commit(Some("HEAD"), &sig, &sig, message, &tree, &[&parent])
+            .unwrap()
+            .to_string()
+    }
+
+    #[test]
+    fn carry_moves_open_comments_to_the_new_tip() {
+        let (dir, base) = scratch_repo("carry");
+        let app = dir.join("app.py");
+        std::fs::write(
+            &app,
+            "def shout():\n    print(\"HEY\")\n\ndef extra():\n    return 42\n",
+        )
+        .unwrap();
+        let old_tip = commit_on(&dir, &base, "feature");
+        let mut shifted = said("app.py", "extra needs a docstring", 3_000);
+        shifted.line = Some(4);
+        shifted.end = Some(5);
+        let mut fixed = said("app.py", "say why the bangs", 2_000);
+        fixed.line = Some(2);
+        fixed.resolved = true;
+        let other = said("plan.md", "expand the plan", 4_000);
+        add_review_note(&dir, &old_tip, shifted).unwrap();
+        add_review_note(&dir, &old_tip, fixed).unwrap();
+        add_review_note(&dir, &old_tip, other).unwrap();
+        // The fix edits above the comment and appends below: old line 4 sits in the
+        // hunk, lines after it shift by the two added ones.
+        std::fs::write(&app, "def shout():\n    print(\"HEY\")\n\ndef extra():\n    \"\"\"Extra.\"\"\"\n    return 42\n\ndef extra():\n    pass\n").unwrap();
+        let new_tip = commit_on(&dir, &old_tip, "fix");
+        assert!(review_notes(&dir, &new_tip).is_empty());
+        assert_eq!(carry_review_notes(&dir, &old_tip, &new_tip).unwrap(), 2);
+        let notes = review_notes(&dir, &new_tip);
+        let docstring = notes
+            .iter()
+            .find(|note| note.text == "extra needs a docstring")
+            .expect("carried");
+        assert_eq!(docstring.line, Some(4));
+        // `return 42` sat below the docstring the fix inserted: the end rode the shift,
+        // and the comment still covers exactly the def and its return.
+        assert_eq!(docstring.end, Some(6));
+        let plan = notes
+            .iter()
+            .find(|note| note.text == "expand the plan")
+            .expect("carried");
+        assert_eq!(plan.line, None);
+        assert!(
+            notes.iter().all(|note| note.text != "say why the bangs"),
+            "resolved stays behind"
+        );
+        // Carrying again adds nothing: the new tip has them now.
+        assert_eq!(carry_review_notes(&dir, &old_tip, &new_tip).unwrap(), 0);
+        // The old tip's notes stand, history untouched.
+        assert_eq!(review_notes(&dir, &old_tip).len(), 3);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn carry_maps_lines_through_an_edit_above() {
+        let (dir, base) = scratch_repo("carry-shift");
+        let app = dir.join("app.py");
+        std::fs::write(&app, "one\ntwo\nthree\nfour\nfive\n").unwrap();
+        let old_tip = commit_on(&dir, &base, "feature");
+        let mut note = said("app.py", "four reads odd", 1_000);
+        note.line = Some(4);
+        add_review_note(&dir, &old_tip, note).unwrap();
+        // Two lines land above `four`: it was line 4, now it's line 6.
+        std::fs::write(&app, "one\ntwo\n\nnew\nlines\nfour\nfive\n").unwrap();
+        let new_tip = commit_on(&dir, &old_tip, "fix");
+        assert_eq!(carry_review_notes(&dir, &old_tip, &new_tip).unwrap(), 1);
+        let carried = review_notes(&dir, &new_tip);
+        assert_eq!(carried[0].line, Some(6), "the comment rides the shift");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

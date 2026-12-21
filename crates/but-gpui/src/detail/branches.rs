@@ -1170,12 +1170,27 @@ impl Detail {
                 )
             })
             .collect();
+        // Where each branch stood at the last look: a tip that has moved on takes its
+        // open comments along, or the page reads the new tip and finds nothing there.
+        let previous: std::collections::HashMap<String, String> = self
+            .reviews_tips
+            .get(project)
+            .into_iter()
+            .flatten()
+            .map(|(branch, tip)| (branch.clone(), tip.clone()))
+            .collect();
         let project = project.clone();
         self._reviews_load = cx.spawn(async move |this, cx| {
             let groups = crate::backend::run(move || {
                 Ok(list
                     .into_iter()
                     .filter_map(|(name, ref_name, tip, ahead)| {
+                        if let Some(previous) = previous.get(&name).filter(|at| at.as_str() != tip)
+                            && let Err(err) =
+                                crate::backend::carry_review_notes(&path, previous, &tip)
+                        {
+                            tracing::warn!(%err, "couldn't carry the branch's comments");
+                        }
                         let comments = crate::backend::review_notes(&path, &tip);
                         if comments.is_empty() {
                             None
@@ -1198,6 +1213,14 @@ impl Detail {
             });
             this.update(cx, move |this, cx| {
                 this.reviews.insert(project.clone(), groups);
+                // Remember where each branch stands now: the next load compares
+                // against this map and carries whatever moved.
+                this.reviews_tips.insert(
+                    project.clone(),
+                    (this.reviews.get(&project).into_iter().flatten())
+                        .map(|group| (group.branch.clone(), group.tip.clone()))
+                        .collect(),
+                );
                 // A diff read at a tip the branch has left is a diff of a branch that
                 // no longer is.
                 let tips: std::collections::HashMap<&str, &str> = this

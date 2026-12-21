@@ -526,6 +526,10 @@ pub struct Detail {
     /// The Reviews page's diffs, keyed by branch: the tip they were read at, then
     /// the files. The page shows them read-only — a reader's surface, lines not acted on.
     reviews_diffs: ReviewDiffs,
+    /// Where each branch's tip stood at the last Reviews load, keyed by project:
+    /// the from-side of a carry. A tip that moved between loads takes its open
+    /// comments along, or the page reads the new tip and finds nothing there.
+    reviews_tips: std::collections::HashMap<ProjectId, std::collections::HashMap<String, String>>,
     /// The page's scroll: stepping a card carries it into view.
     reviews_scroll: gpui::ScrollHandle,
     /// Where each card the page drew stands in the content, by its note's identity,
@@ -929,6 +933,7 @@ impl Detail {
             reviews_filter: None,
             reviews_show_resolved: false,
             reviews_diffs: HashMap::new(),
+            reviews_tips: HashMap::new(),
             reviews_scroll: gpui::ScrollHandle::new(),
             reviews_card_y: Rc::new(std::cell::RefCell::new(HashMap::new())),
             reviews_gen: Cell::new(0),
