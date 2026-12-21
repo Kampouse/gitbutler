@@ -3807,7 +3807,13 @@ fn diff_line_row(line: &DiffLine, theme: &Theme, washed: bool) -> AnyElement {
         .text_off_scale(theme.code_text)
         .font_family(theme.diff_font.clone())
         .overflow_x_hidden()
-        .child(line.text.to_string());
+        .child(crate::ui::diff::line_text(
+            line,
+            theme.background,
+            Vec::new(),
+            None,
+            theme,
+        ));
     if washed {
         text = text.bg(theme.primary_wash_strong);
     } else if let Some(bg) = look.bg {

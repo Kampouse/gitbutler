@@ -978,7 +978,7 @@ pub(super) fn number_cell(
 }
 
 /// A line's text with its syntax, changed words, Find's matches and the selection marked.
-pub(super) fn line_text(
+pub(crate) fn line_text(
     line: &DiffLine,
     emph_bg: Hsla,
     found: Vec<(Range<usize>, bool)>,
