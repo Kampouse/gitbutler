@@ -1425,6 +1425,7 @@ impl Detail {
         {
             let (ref_name, tip) = (group.ref_name.clone(), group.tip.clone());
             let (ref_name_sub, tip_sub) = (ref_name.clone(), tip.clone());
+            let (ref_name_fix, tip_fix) = (ref_name.clone(), tip.clone());
             let branch_name = group.branch.clone();
             col = col.child(
                 h_flex()
@@ -1443,6 +1444,27 @@ impl Detail {
                                         &project,
                                         &ref_name,
                                         tip.clone(),
+                                        window,
+                                        cx,
+                                    )
+                                }
+                            })),
+                    )
+                    .child(
+                        button("fix-agent-toolbar", "Fix with agent")
+                            .icon(Icon::Edit)
+                            .small()
+                            .disabled_because(
+                                (!group.comments.iter().any(|note| !note.resolved))
+                                    .then_some("Nothing open to fix"),
+                            )
+                            .on_click(cx.listener({
+                                let project = project.clone();
+                                move |this, _, window, cx| {
+                                    this.fix_with_agent(
+                                        &project,
+                                        &ref_name_fix,
+                                        tip_fix.clone(),
                                         window,
                                         cx,
                                     )
@@ -2177,6 +2199,41 @@ impl Detail {
                 let note = match sent {
                     Ok(()) => sent_note,
                     Err(err) => format!("Agent review didn't start: {err}"),
+                };
+                this.store.update(cx, |store, cx| store.snack(note, cx));
+            })
+            .ok();
+        });
+        self._hermes_load = _hermes;
+    }
+
+    /// Send the branch's open issues back through the gateway: the agent fixes them,
+    /// commits, and re-reviews at the new tip, so the loop closes without Jean
+    /// relaying anything by hand.
+    fn fix_with_agent(
+        &mut self,
+        project: &ProjectId,
+        ref_name: &FullName,
+        tip: String,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(path) = self.store.read(cx).path(project) else {
+            return;
+        };
+        let branch = ref_name.to_string();
+        let notes: Vec<crate::backend::ReviewComment> = backend::review_notes(&path, &tip)
+            .into_iter()
+            .filter(|note| !note.resolved)
+            .collect();
+        let sent_note = format!("Fix pass on {ref_name} started");
+        let _hermes = cx.spawn(async move |this, cx| {
+            let sent =
+                backend::run(move || backend::hermes_fix(&path, &branch, &tip, &notes)).await;
+            this.update(cx, |this, cx| {
+                let note = match sent {
+                    Ok(()) => sent_note,
+                    Err(err) => format!("Fix pass didn't start: {err}"),
                 };
                 this.store.update(cx, |store, cx| store.snack(note, cx));
             })

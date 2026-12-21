@@ -408,23 +408,9 @@ pub fn hermes_submit(
     open: usize,
     event: &str,
 ) -> Result<()> {
-    let repo = git2::Repository::open(path)?;
-    let url = repo
-        .find_remote("origin")
-        .ok()
-        .and_then(|remote| remote.url().ok().map(str::to_owned));
-    let repo_name = url
-        .as_deref()
-        .and_then(github_repo)
-        .map(|(owner, repository)| format!("{owner}/{repository}"))
-        .unwrap_or_else(|| {
-            path.file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "repo".into())
-        });
     let body = serde_json::json!({
         "event_type": event,
-        "repo": repo_name,
+        "repo": repo_label(path),
         "path": path,
         "branch": branch,
         "tip": tip,
@@ -433,6 +419,70 @@ pub fn hermes_submit(
     })
     .to_string();
     hermes_post(&hermes_webhook_url(), &hermes_webhook_secret()?, body)
+}
+
+/// The repo's name as the gateway payloads carry it: GitHub's owner/name when the
+/// origin points there, the folder's name when it doesn't.
+fn repo_label(path: &Path) -> String {
+    let repo = git2::Repository::open(path);
+    let url = repo
+        .as_ref()
+        .ok()
+        .and_then(|repo| repo.find_remote("origin").ok())
+        .and_then(|remote| remote.url().ok().map(str::to_owned));
+    url.as_deref()
+        .and_then(github_repo)
+        .map(|(owner, repository)| format!("{owner}/{repository}"))
+        .unwrap_or_else(|| {
+            path.file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "repo".into())
+        })
+}
+
+/// The fix pass's wire: the branch and its open issues, one line each, for the
+/// agent to fix, commit, and re-review at the new tip. Signed like every event
+/// the gateway routes.
+pub fn hermes_fix(path: &Path, branch: &str, tip: &str, issues: &[ReviewComment]) -> Result<()> {
+    hermes_fix_to(
+        &hermes_webhook_url(),
+        &hermes_webhook_secret()?,
+        path,
+        branch,
+        tip,
+        issues,
+    )
+}
+
+/// The same, to an explicit URL and secret — the seam the wire test posts through.
+fn hermes_fix_to(
+    url: &str,
+    secret: &str,
+    path: &Path,
+    branch: &str,
+    tip: &str,
+    issues: &[ReviewComment],
+) -> Result<()> {
+    let listed = issues
+        .iter()
+        .map(|note| match note.line {
+            Some(line) => format!("- {} · line {line} — {}", note.file, note.text),
+            None => format!("- {} · whole file — {}", note.file, note.text),
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let body = serde_json::json!({
+        "event_type": "review_fix",
+        "repo": repo_label(path),
+        "path": path,
+        "branch": branch,
+        "tip": tip,
+        "count": issues.len(),
+        "open": issues.len(),
+        "issues": listed,
+    })
+    .to_string();
+    hermes_post(url, secret, body)
 }
 
 /// The URL stored for the review loop, if one is: `None` is the default gateway. The
@@ -762,8 +812,8 @@ pub fn head_commit(path: &Path) -> Option<String> {
 #[cfg(test)]
 mod review_note_tests {
     use super::{
-        ReviewComment, Sha256, add_review_note, hermes_post, resolve_review_notes, review_markdown,
-        review_notes,
+        ReviewComment, Sha256, add_review_note, hermes_fix_to, hermes_post, resolve_review_notes,
+        review_markdown, review_notes,
     };
 
     /// A comment as the prompt writes it, with what the caller names.
@@ -886,6 +936,59 @@ mod review_note_tests {
             .expect("signature header");
         let got = sig_line.split("sha256=").nth(1).expect("hex").trim();
         assert_eq!(got, want, "the gateway must accept this signature");
+    }
+
+    #[test]
+    fn hermes_fix_sends_the_open_issues() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let served = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut buf = [0u8; 4096];
+            let read = stream.read(&mut buf).expect("read");
+            let request = String::from_utf8_lossy(&buf[..read]).into_owned();
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                .expect("write");
+            request
+        });
+        let (dir, _tip) = scratch_repo("fix");
+        let mut note = said("app.py", "extra() needs a docstring", 2_000);
+        note.line = Some(8);
+        hermes_fix_to(
+            &format!("http://127.0.0.1:{port}/webhooks/test"),
+            "test-secret",
+            &dir,
+            "feature-shout",
+            "abc123",
+            &[note],
+        )
+        .expect("post");
+        let request = served.join().expect("serve");
+        let (head, payload) = request.split_once("\r\n\r\n").expect("split");
+        assert!(head.contains("POST /webhooks/test"));
+        let sent: serde_json::Value = serde_json::from_str(payload.trim()).expect("json");
+        assert_eq!(sent["event_type"], "review_fix");
+        assert_eq!(sent["branch"], "feature-shout");
+        assert_eq!(sent["open"], 1);
+        let listed = sent["issues"].as_str().expect("issues listed");
+        assert!(listed.contains("app.py · line 8 — extra() needs a docstring"));
+        // The signature matches what a gateway computing HMAC over the body expects.
+        use hmac::Mac;
+        let mut mac = hmac::Hmac::<Sha256>::new_from_slice(b"test-secret").expect("mac");
+        mac.update(payload.trim().as_bytes());
+        let want: String = (mac.finalize().into_bytes().iter())
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        let sig_line = head
+            .lines()
+            .find(|line| line.to_ascii_lowercase().contains("x-hub-signature-256"))
+            .expect("signature header");
+        let got = sig_line.split("sha256=").nth(1).expect("hex").trim();
+        assert_eq!(got, want, "the gateway must accept this signature");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
