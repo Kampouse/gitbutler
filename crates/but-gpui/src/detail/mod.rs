@@ -16,8 +16,8 @@ mod file_tree;
 mod find;
 mod graph;
 mod key_panes;
+use branches::{AgentPass, CardPositions, ReviewDiffs, ReviewGroup};
 pub use branches::{ApplyBranch, EditDescription, NewWorktreeFromBranch, ShowOnlyLocalBranches};
-use branches::{CardPositions, ReviewDiffs, ReviewGroup};
 pub use file_list::{MarkResolved, SplitIntoNewCommit, UncommitChanges};
 pub use find::FindInDiff;
 pub use history::RestoreOperation;
@@ -530,6 +530,9 @@ pub struct Detail {
     /// the from-side of a carry. A tip that moved between loads takes its open
     /// comments along, or the page reads the new tip and finds nothing there.
     reviews_tips: std::collections::HashMap<ProjectId, std::collections::HashMap<String, String>>,
+    /// The agent pass this app last sent, while it runs and after it lands: the
+    /// Reviews page's one honest line about what the agent is doing.
+    agent_pass: Option<AgentPass>,
     /// The page's scroll: stepping a card carries it into view.
     reviews_scroll: gpui::ScrollHandle,
     /// Where each card the page drew stands in the content, by its note's identity,
@@ -934,6 +937,7 @@ impl Detail {
             reviews_show_resolved: false,
             reviews_diffs: HashMap::new(),
             reviews_tips: HashMap::new(),
+            agent_pass: None,
             reviews_scroll: gpui::ScrollHandle::new(),
             reviews_card_y: Rc::new(std::cell::RefCell::new(HashMap::new())),
             reviews_gen: Cell::new(0),

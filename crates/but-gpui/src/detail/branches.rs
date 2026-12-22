@@ -72,6 +72,17 @@ pub(super) struct ReviewGroup {
     pub comments: Vec<crate::backend::ReviewComment>,
 }
 
+/// An agent pass this app sent: the branch, the tip it started from, and once the
+/// branch's tip has moved on, what the pass changed. The Reviews page shows it as
+/// one honest line — running, then what landed — instead of leaving Jean to infer
+/// the loop from cards.
+pub(super) struct AgentPass {
+    pub project: ProjectId,
+    pub ref_name: String,
+    pub started_tip: String,
+    pub landed: Option<crate::backend::PassSummary>,
+}
+
 /// Where a comment card sits: its group and its place in the note, and the id that
 /// keys its elements. A resolve's place the detail pane looks up itself.
 struct CardSpot<'a> {
@@ -1180,7 +1191,38 @@ impl Detail {
             .map(|(branch, tip)| (branch.clone(), tip.clone()))
             .collect();
         let project = project.clone();
+        // The pass this app last sent, if it is still waiting to land: when the
+        // branch's tip has moved past the one it started from, the page says what
+        // the pass changed instead of leaving Jean to infer it from cards.
+        let watch = self
+            .agent_pass
+            .as_ref()
+            .filter(|pass| pass.landed.is_none())
+            .map(|pass| (pass.ref_name.clone(), pass.started_tip.clone()));
+        let tips_now: Vec<(String, String)> = (list.iter())
+            .map(|(name, _, tip, _)| (name.clone(), tip.clone()))
+            .collect();
+        let watch_path = path.clone();
+
         self._reviews_load = cx.spawn(async move |this, cx| {
+            let landed = crate::backend::run(move || {
+                Ok(watch.and_then(|(watched, started_tip)| {
+                    // The pass stores the branch's full ref name; the list speaks
+                    // short names — compare on the branch's own last segment.
+                    let watched_short = watched.rsplit('/').next().unwrap_or(&watched);
+                    tips_now
+                        .iter()
+                        .find(|(name, tip)| {
+                            *name == watched_short && tip.as_str() != started_tip.as_str()
+                        })
+                        .and_then(|(_, tip)| {
+                            crate::backend::pass_summary(&watch_path, &started_tip, tip).ok()
+                        })
+                }))
+            })
+            .await
+            .unwrap_or(None);
+
             let groups = crate::backend::run(move || {
                 Ok(list
                     .into_iter()
@@ -1213,6 +1255,13 @@ impl Detail {
             });
             this.update(cx, move |this, cx| {
                 this.reviews.insert(project.clone(), groups);
+                // The watched pass landed: stamp what it changed, and the page's
+                // banner turns from "running" into the record of what the agent did.
+                if landed.is_some()
+                    && let Some(pass) = this.agent_pass.as_mut()
+                {
+                    pass.landed = landed;
+                }
                 // Remember where each branch stands now: the next load compares
                 // against this map and carries whatever moved.
                 this.reviews_tips.insert(
@@ -1420,6 +1469,39 @@ impl Detail {
                     cx.notify();
                 })),
         );
+        // The agent pass this app sent: while it runs one line of waiting, then the
+        // record of what it changed — so the loop is readable in the app, not just
+        // inferred from cards going quiet.
+        if let Some(pass) = self
+            .agent_pass
+            .as_ref()
+            .filter(|pass| pass.project == *project)
+        {
+            let branch = pass.ref_name.rsplit('/').next().unwrap_or(&pass.ref_name);
+            let text = match &pass.landed {
+                Some(summary) if summary.commits > 0 => format!(
+                    "Agent pass landed on {branch} · {} commits · {} files · +{} −{}",
+                    summary.commits, summary.files, summary.insertions, summary.deletions
+                ),
+                Some(_) => {
+                    format!("Agent pass landed on {branch} · no commits — reviewed in place")
+                }
+                None => format!("Agent pass running on {branch}…"),
+            };
+            col = col.child(
+                h_flex()
+                    .px_2()
+                    .py_1p5()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .child(
+                        div()
+                            .text_12()
+                            .text_color(theme.subtle_foreground)
+                            .child(text),
+                    ),
+            );
+        }
         col = col.child(chips);
         // The issues the page carries: the branch's visible comments, or every card
         // the timeline shows.
@@ -2213,6 +2295,7 @@ impl Detail {
             notes.iter().filter(|note| !note.resolved).count(),
         );
         let sent_note = format!("Agent review of {ref_name} started");
+        let (pass_project, pass_branch, pass_tip) = (project.clone(), branch.clone(), tip.clone());
         let _hermes = cx.spawn(async move |this, cx| {
             let sent = backend::run(move || {
                 backend::hermes_submit(&path, &branch, &tip, count, open, "review_start")
@@ -2220,7 +2303,15 @@ impl Detail {
             .await;
             this.update(cx, |this, cx| {
                 let note = match sent {
-                    Ok(()) => sent_note,
+                    Ok(()) => {
+                        this.agent_pass = Some(AgentPass {
+                            project: pass_project,
+                            ref_name: pass_branch,
+                            started_tip: pass_tip,
+                            landed: None,
+                        });
+                        sent_note
+                    }
                     Err(err) => format!("Agent review didn't start: {err}"),
                 };
                 this.store.update(cx, |store, cx| store.snack(note, cx));
@@ -2250,12 +2341,21 @@ impl Detail {
             .filter(|note| !note.resolved)
             .collect();
         let sent_note = format!("Fix pass on {ref_name} started");
+        let (pass_project, pass_branch, pass_tip) = (project.clone(), branch.clone(), tip.clone());
         let _hermes = cx.spawn(async move |this, cx| {
             let sent =
                 backend::run(move || backend::hermes_fix(&path, &branch, &tip, &notes)).await;
             this.update(cx, |this, cx| {
                 let note = match sent {
-                    Ok(()) => sent_note,
+                    Ok(()) => {
+                        this.agent_pass = Some(AgentPass {
+                            project: pass_project,
+                            ref_name: pass_branch,
+                            started_tip: pass_tip,
+                            landed: None,
+                        });
+                        sent_note
+                    }
                     Err(err) => format!("Fix pass didn't start: {err}"),
                 };
                 this.store.update(cx, |store, cx| store.snack(note, cx));

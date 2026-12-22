@@ -729,6 +729,47 @@ pub fn carry_review_notes(path: &Path, from: &str, to: &str) -> Result<usize> {
     Ok(carried)
 }
 
+/// What an agent pass changed between the tip it started from and the tip it left:
+/// the commits it made and the diff's size. Zero commits means the agent reviewed
+/// in place and wrote nothing.
+pub struct PassSummary {
+    pub commits: usize,
+    pub files: usize,
+    pub insertions: usize,
+    pub deletions: usize,
+}
+
+pub fn pass_summary(path: &Path, from: &str, to: &str) -> Result<PassSummary> {
+    let repo = git2::Repository::open(path)?;
+    let from_oid = git2::Oid::from_str(from)?;
+    let from_commit = repo.find_commit(from_oid);
+    let from_tree = from_commit
+        .as_ref()
+        .ok()
+        .and_then(|commit| commit.tree().ok());
+    let to_commit = repo.find_commit(git2::Oid::from_str(to)?)?;
+    // Every commit the walk reaches before the pass's base is the agent's work.
+    let mut commits = 0usize;
+    if from_commit.is_ok() {
+        let mut revwalk = repo.revwalk()?;
+        revwalk.push(to_commit.id())?;
+        for oid in revwalk {
+            if oid? == from_oid {
+                break;
+            }
+            commits += 1;
+        }
+    }
+    let diff = repo.diff_tree_to_tree(from_tree.as_ref(), Some(&to_commit.tree()?), None)?;
+    let stats = diff.stats()?;
+    Ok(PassSummary {
+        commits,
+        files: stats.files_changed(),
+        insertions: stats.insertions(),
+        deletions: stats.deletions(),
+    })
+}
+
 /// How a file's old-tip line numbers land in its new-tip content: context lines map
 /// exactly, lines an edit changed clamp inside the edit's new range, and everything
 /// after an edit rides the edit's shift. Files the two tips don't differ on are absent
@@ -947,7 +988,7 @@ pub fn head_commit(path: &Path) -> Option<String> {
 mod review_note_tests {
     use super::{
         ReviewComment, Sha256, add_review_note, carry_review_notes, hermes_fix_to, hermes_post,
-        resolve_review_notes, review_markdown, review_notes,
+        pass_summary, resolve_review_notes, review_markdown, review_notes,
     };
 
     /// A comment as the prompt writes it, with what the caller names.
@@ -1090,6 +1131,29 @@ mod review_note_tests {
         repo.commit(Some("HEAD"), &sig, &sig, message, &tree, &[&parent])
             .unwrap()
             .to_string()
+    }
+
+    #[test]
+    fn pass_summary_counts_what_the_pass_changed() {
+        let (dir, base) = scratch_repo("pass");
+        let app = dir.join("app.py");
+        std::fs::write(&app, "def shout():\n    print(\"HEY\")\n").unwrap();
+        let before = commit_on(&dir, &base, "feature");
+        std::fs::write(
+            &app,
+            "def shout():\n    print(\"HEY HEY\")\n\n\ndef extra():\n    return 42\n",
+        )
+        .unwrap();
+        let after = commit_on(&dir, &before, "fix");
+        let summary = pass_summary(&dir, &before, &after).unwrap();
+        assert_eq!(summary.commits, 1);
+        assert_eq!(summary.files, 1);
+        assert_eq!(summary.insertions, 5);
+        assert_eq!(summary.deletions, 1);
+        // Nothing between a tip and itself: the pass changed nothing.
+        let quiet = pass_summary(&dir, &after, &after).unwrap();
+        assert_eq!(quiet.commits, 0);
+        assert_eq!(quiet.files, 0);
     }
 
     #[test]
