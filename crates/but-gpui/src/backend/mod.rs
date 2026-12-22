@@ -739,6 +739,22 @@ pub struct PassSummary {
     pub deletions: usize,
 }
 
+/// The short name and tip of every local branch head, read straight from the
+/// repository. The Reviews page's poller compares this against what it last
+/// loaded: a pass's commits (or Jean's own) move a ref without touching the
+/// app, and this is the cheap way to notice before paying for a full listing.
+pub fn head_tips(path: &Path) -> Result<std::collections::HashMap<String, String>> {
+    let repo = git2::Repository::open(path)?;
+    let mut heads = std::collections::HashMap::new();
+    for branch in repo.branches(Some(git2::BranchType::Local))? {
+        let (branch, _) = branch?;
+        if let Some(commit) = branch.get().target() {
+            heads.insert(branch.name()?.to_string(), commit.to_string());
+        }
+    }
+    Ok(heads)
+}
+
 pub fn pass_summary(path: &Path, from: &str, to: &str) -> Result<PassSummary> {
     let repo = git2::Repository::open(path)?;
     let from_oid = git2::Oid::from_str(from)?;
@@ -987,8 +1003,8 @@ pub fn head_commit(path: &Path) -> Option<String> {
 #[cfg(test)]
 mod review_note_tests {
     use super::{
-        ReviewComment, Sha256, add_review_note, carry_review_notes, hermes_fix_to, hermes_post,
-        pass_summary, resolve_review_notes, review_markdown, review_notes,
+        ReviewComment, Sha256, add_review_note, carry_review_notes, head_tips, hermes_fix_to,
+        hermes_post, pass_summary, resolve_review_notes, review_markdown, review_notes,
     };
 
     /// A comment as the prompt writes it, with what the caller names.
@@ -1131,6 +1147,22 @@ mod review_note_tests {
         repo.commit(Some("HEAD"), &sig, &sig, message, &tree, &[&parent])
             .unwrap()
             .to_string()
+    }
+
+    #[test]
+    fn head_tips_tracks_a_moved_tip() {
+        let (dir, base) = scratch_repo("heads");
+        let app = dir.join("app.py");
+        std::fs::write(&app, "def shout():\n    print(\"HEY\")\n").unwrap();
+        let first = commit_on(&dir, &base, "feature");
+        let heads = head_tips(&dir).unwrap();
+        assert!(heads.values().any(|tip| tip == &first));
+        std::fs::write(&app, "def shout():\n    print(\"HEY HEY\")\n").unwrap();
+        let second = commit_on(&dir, &first, "moved");
+        let heads = head_tips(&dir).unwrap();
+        // The map reads the repository as it is now, not as it stood.
+        assert!(heads.values().any(|tip| tip == &second));
+        assert!(!heads.values().any(|tip| tip == &first));
     }
 
     #[test]

@@ -1191,6 +1191,11 @@ impl Detail {
             .map(|(branch, tip)| (branch.clone(), tip.clone()))
             .collect();
         let project = project.clone();
+        // While the page is on, watch the repository's heads directly: a pass's
+        // commits (or Jean's own) move a ref without touching the app, and the
+        // usual load path never re-runs — the branch cache holds — so a cheap
+        // poll is the only honest way the banner lands and the carry rides.
+        self.start_reviews_poll(&project, cx);
         // The pass this app last sent, if it is still waiting to land: when the
         // branch's tip has moved past the one it started from, the page says what
         // the pass changed instead of leaving Jean to infer it from cards.
@@ -1294,6 +1299,134 @@ impl Detail {
         });
     }
 
+    /// While the Reviews page is on, watch the repository's heads every few
+    /// seconds: when one moved past what the page last loaded, load again so the
+    /// pass's banner lands and the open comments carry. Each load supersedes the
+    /// previous loop by generation; a loop wakes once, finds itself old or the
+    /// page gone, and exits.
+    fn start_reviews_poll(&mut self, project: &ProjectId, cx: &mut Context<Self>) {
+        self.reviews_poll_gen += 1;
+        let mine = self.reviews_poll_gen;
+        let project = project.clone();
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(5))
+                    .await;
+                let Some(this) = this.upgrade() else {
+                    break;
+                };
+                let Some(path) = this.update(cx, |this, cx| {
+                    if this.reviews_poll_gen != mine
+                        || this.project_tab() != ProjectTab::Reviews
+                        || this.on_tab(ProjectTab::Reviews).as_ref() != Some(&project)
+                    {
+                        return None;
+                    }
+                    this.store.read(cx).path(&project)
+                }) else {
+                    break;
+                };
+                let watch_path = path.clone();
+                let tips = match crate::backend::run(move || crate::backend::head_tips(&path)).await
+                {
+                    Ok(tips) => tips,
+                    Err(_) => continue,
+                };
+                let moved = this.update(cx, |this, _| {
+                    let changed = this.reviews_heads.get(&project).is_none_or(|baseline| {
+                        baseline.len() != tips.len()
+                            || tips
+                                .iter()
+                                .any(|(name, tip)| baseline.get(name) != Some(tip))
+                    });
+                    this.reviews_heads.insert(project.clone(), tips.clone());
+                    changed
+                });
+
+                if moved {
+                    this.update(cx, |this, cx| this.load_branches(&project, true, cx));
+                }
+                // The pass this app sent may have landed on a branch the page's
+                // list never shows (an applied one, say): the poll reads the
+                // repository's heads directly, so it says what the pass did even
+                // where the list can't.
+                let watch = this.update(cx, |this, _| {
+                    this.agent_pass
+                        .as_ref()
+                        .filter(|pass| pass.landed.is_none())
+                        .map(|pass| {
+                            (
+                                pass.project.clone(),
+                                pass.ref_name.clone(),
+                                pass.started_tip.clone(),
+                            )
+                        })
+                });
+                if let Some((pass_project, ref_name, started_tip)) = watch
+                    && let Some(tip) = ref_name
+                        .rsplit('/')
+                        .next()
+                        .filter(|short| tips.get(*short).is_some_and(|tip| tip != &started_tip))
+                        .and_then(|short| tips.get(short).cloned())
+                {
+                    let summary = crate::backend::run(move || {
+                        crate::backend::pass_summary(&watch_path, &started_tip, &tip)
+                    })
+                    .await
+                    .ok();
+
+                    this.update(cx, move |this, _| {
+                        if let Some(summary) = summary
+                            && let Some(pass) = this.agent_pass.as_mut()
+                            && pass.project == pass_project
+                            && pass.landed.is_none()
+                        {
+                            pass.landed = Some(summary);
+                        }
+                    });
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// The agent pass this app sent: while it runs one line of waiting, then the
+    /// record of what it changed — so the loop is readable in the app, not just
+    /// inferred from cards going quiet. It shows even where the page has no
+    /// groups to place beside it.
+    fn agent_pass_line(&self, project: &ProjectId, theme: &Theme) -> Option<AnyElement> {
+        let pass = self
+            .agent_pass
+            .as_ref()
+            .filter(|pass| pass.project == *project)?;
+        let branch = pass.ref_name.rsplit('/').next().unwrap_or(&pass.ref_name);
+        let text = match &pass.landed {
+            Some(summary) if summary.commits > 0 => format!(
+                "Agent pass landed on {branch} · {} commits · {} files · +{} −{}",
+                summary.commits, summary.files, summary.insertions, summary.deletions
+            ),
+            Some(_) => {
+                format!("Agent pass landed on {branch} · no commits — reviewed in place")
+            }
+            None => format!("Agent pass running on {branch}…"),
+        };
+        Some(
+            h_flex()
+                .px_2()
+                .py_1p5()
+                .border_b_1()
+                .border_color(theme.border)
+                .child(
+                    div()
+                        .text_12()
+                        .text_color(theme.subtle_foreground)
+                        .child(text),
+                )
+                .into_any_element(),
+        )
+    }
+
     /// Read a branch's diff for the Reviews page, in the background: its whole
     /// contribution, fork point to tip, that the page shows read-only with the comments
     /// pinned at their lines. `None` reads the page's filtered branch; the detail pane
@@ -1384,19 +1517,24 @@ impl Detail {
             return loading_state("Reading the branches' reviews…", theme, cx);
         };
         let project = project.clone();
-        let col = v_flex().size_full().track_focus(&self.side_focus);
+        let mut col = v_flex().size_full().track_focus(&self.side_focus);
         if groups.is_empty() {
             let unreviewed = branches.list.len();
-            return list_empty(
-                Illustration::Papers,
-                "No reviews yet".to_owned(),
-                format!(
-                    "Comment on a branch's files, then Submit review to Hermes. \
-                     {unreviewed} branches carry none."
-                ),
-                theme,
-                cx,
-            );
+            if let Some(banner) = self.agent_pass_line(&project, theme) {
+                col = col.child(banner);
+            }
+            return col
+                .child(list_empty(
+                    Illustration::Papers,
+                    "No reviews yet".to_owned(),
+                    format!(
+                        "Comment on a branch's files, then Submit review to Hermes. \
+                         {unreviewed} branches carry none."
+                    ),
+                    theme,
+                    cx,
+                ))
+                .into_any_element();
         }
         let mut col = col;
         // The page's paint count moves: cards measure themselves into this paint, and
@@ -1472,35 +1610,8 @@ impl Detail {
         // The agent pass this app sent: while it runs one line of waiting, then the
         // record of what it changed — so the loop is readable in the app, not just
         // inferred from cards going quiet.
-        if let Some(pass) = self
-            .agent_pass
-            .as_ref()
-            .filter(|pass| pass.project == *project)
-        {
-            let branch = pass.ref_name.rsplit('/').next().unwrap_or(&pass.ref_name);
-            let text = match &pass.landed {
-                Some(summary) if summary.commits > 0 => format!(
-                    "Agent pass landed on {branch} · {} commits · {} files · +{} −{}",
-                    summary.commits, summary.files, summary.insertions, summary.deletions
-                ),
-                Some(_) => {
-                    format!("Agent pass landed on {branch} · no commits — reviewed in place")
-                }
-                None => format!("Agent pass running on {branch}…"),
-            };
-            col = col.child(
-                h_flex()
-                    .px_2()
-                    .py_1p5()
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .child(
-                        div()
-                            .text_12()
-                            .text_color(theme.subtle_foreground)
-                            .child(text),
-                    ),
-            );
+        if let Some(banner) = self.agent_pass_line(&project, theme) {
+            col = col.child(banner);
         }
         col = col.child(chips);
         // The issues the page carries: the branch's visible comments, or every card

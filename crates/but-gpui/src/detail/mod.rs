@@ -533,6 +533,13 @@ pub struct Detail {
     /// The agent pass this app last sent, while it runs and after it lands: the
     /// Reviews page's one honest line about what the agent is doing.
     agent_pass: Option<AgentPass>,
+    /// Which poll loop owns watching the repository's heads: each Reviews load
+    /// starts a new one, and the older loops exit on their next wake.
+    reviews_poll_gen: u64,
+    /// Every branch head as the poll last saw them: its own baseline, so a tick
+    /// only reloads when a tip really moved — the groups' map can't serve (a
+    /// branch with no comments never groups, and would look moved forever).
+    reviews_heads: HashMap<ProjectId, HashMap<String, String>>,
     /// The page's scroll: stepping a card carries it into view.
     reviews_scroll: gpui::ScrollHandle,
     /// Where each card the page drew stands in the content, by its note's identity,
@@ -938,6 +945,8 @@ impl Detail {
             reviews_diffs: HashMap::new(),
             reviews_tips: HashMap::new(),
             agent_pass: None,
+            reviews_poll_gen: 0,
+            reviews_heads: HashMap::new(),
             reviews_scroll: gpui::ScrollHandle::new(),
             reviews_card_y: Rc::new(std::cell::RefCell::new(HashMap::new())),
             reviews_gen: Cell::new(0),
